@@ -54,4 +54,50 @@ for bad in (b'not json', b'5', b'\xff\xfe', b'[]'):
 		pass
 assert rows(good) == [(1,)] and good.name == 'g'
 
+# --- build_sql / query
+from data import build_sql, parse_filter
+assert parse_filter("lon") == ("contains", "lon") and parse_filter(">=5") == ("gte", "5")
+assert parse_filter("!=x") == ("ne", "x") and parse_filter("empty") == ("empty", None)
+assert parse_filter("!empty") == ("not_empty", None) and parse_filter("<3") == ("lt", "3")
+data = [{"name": "Ann", "city": "London", "amt": 10, 'a"b': 1, "x.y": "p"},
+        {"name": "Bob", "city": "Paris", "amt": 200, 'a"b': 2, "x.y": "q"},
+        {"name": "Cy", "city": "London", "amt": 30, 'a"b': 3, "x.y": None}]
+ds = Dataset()
+ds.open_bytes(json.dumps(data).encode(), 'd.json')
+q = ds.query
+assert q({"filters": [{"col": "city", "expr": "lon"}]})["total"] == 2
+assert q({"filters": [{"col": "amt", "expr": ">20"}]})["total"] == 2
+assert q({"filters": [{"col": "amt", "expr": "=10"}]})["total"] == 1
+assert q({"filters": [{"col": "city", "expr": "!=Paris"}]})["total"] == 2
+assert q({"filters": [{"col": "x.y", "expr": "empty"}]})["total"] == 1
+assert q({"filters": [{"col": "x.y", "expr": "!empty"}]})["total"] == 2
+assert q({"filters": [{"col": "x.y", "expr": ""}]})["total"] == 3  # blank filter is ignored
+assert q({"search": "par", "columns": ["name", "city"]})["total"] == 1
+r = q({"columns": ["name"], "sort": [{"col": "amt", "dir": "desc"}]})
+assert r["columns"] == ["name"] and r["rows"] == [["Bob"], ["Cy"], ["Ann"]], r
+assert q({"columns": ['a"b'], "sort": [{"col": 'a"b', "dir": "desc"}]})["rows"][0] == [3]
+g = q({"group_by": ["city"], "aggregates": [{"col": "amt", "fn": "sum"}],
+       "sort": [{"col": "sum_amt", "dir": "desc"}]})
+assert g["columns"] == ["city", "count", "sum_amt"]
+assert g["rows"] == [["Paris", 1, 200], ["London", 2, 40]] and g["total"] == 2, g
+assert q({"group_by": ["city"], "aggregates": [{"col": "name", "fn": "count_distinct"}]})["total"] == 2
+assert q({"limit": 1, "offset": 1, "sort": [{"col": "name", "dir": "asc"}]})["rows"][0][0] == "Bob"
+for bad in [{"columns": ["nope"]}, {"filters": [{"col": "amt", "expr": ">abc"}]},
+            {"group_by": ["city"], "aggregates": [{"col": "name", "fn": "sum"}]},
+            {"group_by": ["city"], "aggregates": [{"col": "amt", "fn": "drop"}]},
+            {"sort": [{"col": "amt", "dir": "sideways"}]}]:
+	try:
+		q(bad)
+		assert False, bad
+	except DataError:
+		pass
+try:
+	q({"filters": [{"col": "amt", "expr": ">abc"}]})
+except DataError as e:
+	assert str(e) == "Not a number: abc"
+# Unsorted pages need a stable order: file order for rows, group keys for groups
+assert [r[0] for r in q({"columns": ["name"]})["rows"]] == ["Ann", "Bob", "Cy"]
+assert [r[0] for r in q({"group_by": ["city"]})["rows"]] == ["London", "Paris"]
+assert [r[0] for r in q({"group_by": ["city"], "sort": [{"col": "count", "dir": "asc"}]})["rows"]] == ["Paris", "London"]
+
 print("ok")

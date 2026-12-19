@@ -61,3 +61,117 @@ class Dataset:
 		finally:
 			os.remove(tmp)
 		return {"columns": self.columns, "total": total}
+
+	def query(self, view):
+		columns = self._snapshot()
+		sql, params = build_sql(view, columns)
+		limit = min(int(view.get("limit") or 100), 1000)
+		offset = max(int(view.get("offset") or 0), 0)
+		cur = self.con.cursor()
+		total = cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+		res = cur.execute(f"{sql} LIMIT ? OFFSET ?", params + [limit, offset])
+		return {"columns": [d[0] for d in res.description], "rows": [list(r) for r in res.fetchall()], "total": total}
+
+	def _snapshot(self):
+		with self.lock:
+			if not self.columns:
+				raise DataError("Open a JSON file first.")
+			return list(self.columns)
+
+NUMERIC = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER",
+	"UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "DECIMAL")
+AGGREGATES = {"count": "COUNT({})", "sum": "SUM({})", "avg": "AVG({})", "min": "MIN({})", "max": "MAX({})",
+	"count_distinct": "COUNT(DISTINCT {})"}
+COMPARE = {"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+# Longest prefixes first so ">=" is not read as ">"
+PREFIXES = [(">=", "gte"), ("<=", "lte"), ("!=", "ne"), (">", "gt"), ("<", "lt"), ("=", "eq")]
+
+def is_numeric(col_type):
+	return col_type.split("(")[0] in NUMERIC
+
+def quote(name):
+	return '"' + name.replace('"', '""') + '"'
+
+def parse_filter(expr):
+	expr = expr.strip()
+	if expr.lower() == "empty":
+		return "empty", None
+	if expr.lower() == "!empty":
+		return "not_empty", None
+	for prefix, op in PREFIXES:
+		if expr.startswith(prefix):
+			return op, expr[len(prefix):].strip()
+	return "contains", expr
+
+def build_sql(view, columns):
+	"""The only place SQL is built: names are checked against the table, values are bound with ?."""
+	types = {c["name"]: c["type"] for c in columns}
+	def col(name):
+		if name not in types:
+			raise DataError(f"Unknown column: {name}")
+		return quote(name)
+
+	where, params = [], []
+	for f in view.get("filters") or []:
+		c = col(f.get("col"))
+		expr = str(f.get("expr") or "")
+		if not expr.strip():
+			continue
+		op, value = parse_filter(expr)
+		text = f"CAST({c} AS VARCHAR)"
+		if op == "contains":
+			where.append(f"{text} ILIKE ?")
+			params.append(f"%{value}%")
+		elif op in ("empty", "not_empty"):
+			cond = f"({c} IS NULL OR {text} = '')"
+			where.append(cond if op == "empty" else f"NOT {cond}")
+		elif is_numeric(types[f["col"]]):
+			try:
+				params.append(float(value))
+			except ValueError:
+				raise DataError(f"Not a number: {value}")
+			where.append(f"{c} {COMPARE[op]} ?")
+		else:
+			where.append(f"{text} {COMPARE[op]} ?")
+			params.append(value)
+
+	shown = view.get("columns") or list(types)
+	shown_sql = [col(n) for n in shown]
+	search = str(view.get("search") or "").strip()
+	if search:
+		where.append("(" + " OR ".join(f"CAST({c} AS VARCHAR) ILIKE ?" for c in shown_sql) + ")")
+		params += [f"%{search}%"] * len(shown_sql)
+
+	group_by = view.get("group_by") or []
+	if group_by:
+		groups = [col(g) for g in group_by]
+		select, outputs = list(groups) + ['COUNT(*) AS "count"'], list(group_by) + ["count"]
+		for a in view.get("aggregates") or []:
+			fn, name = a.get("fn"), a.get("col")
+			c = col(name)
+			if fn not in AGGREGATES:
+				raise DataError(f"Unknown aggregate: {fn}")
+			if fn in ("sum", "avg") and not is_numeric(types[name]):
+				raise DataError(f"{fn} needs a number column: {name}")
+			alias = f"{fn}_{name}"
+			select.append(f"{AGGREGATES[fn].format(c)} AS {quote(alias)}")
+			outputs.append(alias)
+	else:
+		select, outputs = shown_sql, list(types)  # may sort by a hidden column
+
+	sql = f"SELECT {', '.join(select)} FROM t"
+	if where:
+		sql += " WHERE " + " AND ".join(where)
+	if group_by:
+		sql += " GROUP BY " + ", ".join(groups)
+	order = []
+	for s in view.get("sort") or []:
+		if s.get("col") not in outputs:
+			raise DataError(f"Unknown column: {s.get('col')}")
+		if s.get("dir") not in ("asc", "desc"):
+			raise DataError(f"Unknown sort direction: {s.get('dir')}")
+		order.append(f"{quote(s['col'])} {s['dir'].upper()}")
+	# Tiebreak so LIMIT/OFFSET pages never overlap: group keys, or file order (rowid)
+	order += groups if group_by else ["rowid"]
+	sql += " ORDER BY " + ", ".join(order)
+	return sql, params
