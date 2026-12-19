@@ -39,22 +39,22 @@ def get_table_data(data, json_type, data_key=None):
 			return dict_table(data)
 	return [], []
 
-def save_to_excel(file_name, headers, rows):
+def save_to_excel(path, headers, rows):
 	wb = Workbook()
 	ws = wb.active
 	ws.append(headers)
 	for row in rows:
 		# openpyxl rejects dict/list cells, so store nested values as JSON text
 		ws.append([json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for v in row])
-	wb.save(f'{file_name}.xlsx')
+	wb.save(path)
 
 def write_csv(f, headers, rows):
 	writer = csv.writer(f)
 	writer.writerow(headers)
 	writer.writerows(rows)
 
-def save_to_csv(file_name, headers, rows):
-	with open(f'{file_name}.csv', 'w', newline='', encoding='utf-8') as f:
+def save_to_csv(path, headers, rows):
+	with open(path, 'w', newline='', encoding='utf-8') as f:
 		write_csv(f, headers, rows)
 
 def copy_to_clipboard(root, headers, rows):
@@ -136,22 +136,28 @@ def run_gui():
 		if not headers:
 			messagebox.showerror("Error", "No table found. Expected a list of objects, or a list of rows with a header row first.")
 			return None, None, None
-		file_name = os.path.splitext(os.path.basename(file_path))[0]
-		return file_name, headers, rows
+		return file_path, headers, rows
 
 	def on_convert(to_csv=False):
-		file_name, headers, rows = get_selected_table()
-		if file_name:
-			if to_csv:
-				save_to_csv(file_name, headers, rows)
-				messagebox.showinfo("Success", f"CSV file '{file_name}.csv' created successfully.")
-			else:
-				save_to_excel(file_name, headers, rows)
-				messagebox.showinfo("Success", f"Excel file '{file_name}.xlsx' created successfully.")
+		file_path, headers, rows = get_selected_table()
+		if not file_path:
+			return
+		ext, label = ('.csv', 'CSV') if to_csv else ('.xlsx', 'Excel')
+		# Save dialog opens next to the input file and asks before replacing an existing file
+		out_path = filedialog.asksaveasfilename(
+			initialdir=os.path.dirname(os.path.abspath(file_path)),
+			initialfile=os.path.splitext(os.path.basename(file_path))[0] + ext,
+			defaultextension=ext,
+			filetypes=[(f"{label} files", f"*{ext}")],
+		)
+		if not out_path:
+			return  # user cancelled
+		(save_to_csv if to_csv else save_to_excel)(out_path, headers, rows)
+		messagebox.showinfo("Success", f"{label} file saved:\n{out_path}")
 
 	def on_copy():
-		file_name, headers, rows = get_selected_table()
-		if file_name:
+		file_path, headers, rows = get_selected_table()
+		if file_path:
 			copy_to_clipboard(root, headers, rows)
 
 	btn_frame = tk.Frame(root)
