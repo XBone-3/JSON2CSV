@@ -138,4 +138,50 @@ finally:
 	D.EXCEL_MAX_ROWS = 1048575
 assert not os.path.exists(x)
 
+# --- review fixes
+# Ragged list-of-rows: short rows padded, extra cells get generated column names
+ds, r = load([["a", "b"], [1, 2, 3], [1]])
+assert [c["name"] for c in r["columns"]] == ["a", "b", "column3"], r
+assert rows(ds) == [(1, 2, 3), (1, None, None)], rows(ds)
+# Drilldown uses exact structured filters: spaces and operator-looking values match only themselves
+ds, r = load([{"v": " x "}, {"v": "x"}, {"v": "=5"}, {"v": "empty"}, {"v": None}])
+for value, want in ((" x ", [" x "]), ("x", ["x"]), ("=5", ["=5"]), ("empty", ["empty"])):
+	got = ds.query({"where": [{"col": "v", "op": "eq", "value": value}]})["rows"]
+	assert [r[0] for r in got] == want, (value, got)
+assert ds.query({"where": [{"col": "v", "op": "empty"}]})["total"] == 1
+for bad in ({"where": [{"col": "v", "op": "gt", "value": "1"}]}, {"where": [{"col": "nope", "op": "eq", "value": 1}]}):
+	try:
+		ds.query(bad)
+		assert False, bad
+	except DataError:
+		pass
+# Big integers: exact filtering, and sent as text so the browser can't round them
+big = [{"id": 9007199254740993}, {"id": 9007199254740992}, {"id": "12345678901234567890123"}]
+ds, r = load(big)
+assert ds.query({"filters": [{"col": "id", "expr": "=9007199254740993"}]})["total"] == 1
+got = ds.query({"sort": [{"col": "id", "dir": "asc"}]})["rows"]
+assert got == [["9007199254740992"], ["9007199254740993"], ["12345678901234567890123"]], got
+assert ds.query({"where": [{"col": "id", "op": "eq", "value": "12345678901234567890123"}]})["total"] == 1
+assert ds.stats("id", {})["max"] == "12345678901234567890123"
+# NaN / Infinity become text so the response stays valid JSON
+ds = Dataset()
+ds.open_bytes(b'[{"f": NaN}, {"f": 1.5}, {"f": Infinity}]', 'n.json')
+assert json.loads(json.dumps(ds.query({})["rows"], allow_nan=False)) == [["nan"], [1.5], ["inf"]]
+# Grouping by a column named "count" keeps both columns
+ds, r = load([{"count": 1}, {"count": 1}, {"count": 2}])
+g = ds.query({"group_by": ["count"], "sort": [{"col": "count", "dir": "asc"}]})
+assert g["columns"] == ["count", "count_1"] and g["rows"] == [[1, 2], [2, 1]], g
+# Stats after a drilldown use the drilldown filter too
+assert ds.stats("count", {"where": [{"col": "count", "op": "eq", "value": 2}]})["distinct"] == 1
+
+# A failed file leaves the previous file's key list usable
+ds, r = load({"a": [{"x": 1}], "b": [{"y": 2}]})
+ds.choose_key("a")
+try:
+	ds.open_bytes(b"[]", "bad.json")
+	assert False
+except DataError:
+	pass
+assert [c["name"] for c in ds.choose_key("b")["columns"]] == ["y"]
+
 print("ok")

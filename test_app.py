@@ -45,6 +45,11 @@ s, _, b = post("/api/query", {})
 assert s == 200  # previous dataset still loaded
 s, _, b = post("/api/query", b"not json")
 assert s == 400
+# NaN in the file must still give a valid JSON response
+s, _, b = post("/api/file", b'[{"f": NaN}, {"f": 2}]')
+assert s == 200
+s, _, b = post("/api/query", {})
+assert s == 200 and json.loads(b, parse_constant=lambda c: 1 / 0)["rows"] == [["nan"], [2.0]], b
 for path in ("/static/../app.py", "/static/..%2Fapp.py", "/static/%2e%2e/app.py", "/nope"):
 	try:
 		urllib.request.urlopen(base + path)

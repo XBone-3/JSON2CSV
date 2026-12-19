@@ -1,6 +1,7 @@
 "use strict";
 // One view object drives every query and export; the server builds the SQL from it.
-const view = { columns: [], sort: [], filters: [], search: "", group_by: [], aggregates: [] };
+// where: exact filters set by a drilldown; filters: the typed header-filter boxes
+const view = { columns: [], sort: [], filters: [], where: [], search: "", group_by: [], aggregates: [] };
 let allColumns = [];   // [{name, type}] in panel order
 let fileTotal = 0;     // rows in the file, for "filtered from"
 let lastTotal = 0;
@@ -44,6 +45,8 @@ function toast(msg, info) {
 async function openFile(file) {
 	if (!file) return;
 	setStatus(`Loading ${(file.size / 1048576).toFixed(1)} MB…`);
+	// If the new file fails, the old data stays loaded, so put its name and keys back too
+	const before = { name: $("file-name").textContent, keys: [...$("key").options], key: $("key").value, hidden: $("key-wrap").hidden };
 	try {
 		const r = await (await api("/api/file", file, file.name)).json();
 		$("file-name").textContent = file.name;
@@ -52,33 +55,57 @@ async function openFile(file) {
 			sel.replaceChildren(...r.keys.map((k) => new Option(k, k)));
 			$("key-wrap").hidden = false;
 			if (!r.keys.length) throw new Error("No table found. Expected a list of objects, or a list of rows with a header row first.");
-			await chooseKey(r.keys[0]);
+			// First key has no table: show this file's key picker, and stop showing the old file's data
+			if (!(await chooseKey(r.keys[0]))) clearData(`Pick a data key for ${file.name}`);
 		} else {
 			$("key-wrap").hidden = true;
 			loaded(r);
 		}
 	} catch (e) {
 		toast(e.message);
+		if (table) {
+			$("file-name").textContent = before.name;
+			$("key").replaceChildren(...before.keys);
+			$("key").value = before.key;
+			$("key-wrap").hidden = before.hidden;
+		}
 		setStatus(table ? statusText() : "");
 	}
 }
 
+function clearData(message) {
+	if (table) { table.destroy(); table = null; }
+	$("table").hidden = true;
+	$("columns-panel").hidden = true;
+	$("controls").hidden = true;
+	$("no-cols").hidden = true;
+	$("drop").hidden = false;
+	for (const id of ["export-csv", "export-xlsx", "copy"]) $(id).disabled = true;
+	setStatus(message);
+}
+
+let keyRequest = 0;
 async function chooseKey(key) {
+	const mine = ++keyRequest;
 	try {
-		loaded(await (await api("/api/table", { key })).json());
+		const r = await (await api("/api/table", { key })).json();
+		if (mine === keyRequest) loaded(r);  // a slower, older key choice must not win
+		return true;
 	} catch (e) {
 		toast(e.message);
 		setStatus(table ? statusText() : "");
+		return false;
 	}
 }
 
 function loaded(r) {
 	allColumns = r.columns;
 	fileTotal = r.total;
-	Object.assign(view, { columns: r.columns.map((c) => c.name), sort: [], filters: [], search: "", group_by: [], aggregates: [] });
+	Object.assign(view, { columns: r.columns.map((c) => c.name), sort: [], filters: [], where: [], search: "", group_by: [], aggregates: [] });
 	savedView = null;
 	$("search").value = "";
 	$("drop").hidden = true;
+	$("table").hidden = false;
 	$("columns-panel").hidden = false;
 	$("controls").hidden = false;
 	for (const id of ["export-csv", "export-xlsx", "copy"]) $(id).disabled = false;
@@ -93,7 +120,7 @@ const titleText = (cell) => { const s = document.createElement("span"); s.textCo
 function columnDefs() {
 	const grouped = view.group_by.length > 0;
 	const names = grouped
-		? [...view.group_by, "count", ...view.aggregates.map((a) => `${a.fn}_${a.col}`)]
+		? [...view.group_by, countAlias(), ...view.aggregates.map((a) => `${a.fn}_${a.col}`)]
 		: view.columns;
 	return names.map((name) => ({
 		title: name,
@@ -104,6 +131,13 @@ function columnDefs() {
 		headerMenu: grouped ? undefined : headerMenu,
 		hozAlign: (grouped && !view.group_by.includes(name)) || isNumeric(name) ? "right" : "left",
 	}));
+}
+
+// Same rule as count_alias in data.py
+function countAlias() {
+	let name = "count", i = 0;
+	while (view.group_by.includes(name)) name = `count_${++i}`;
+	return name;
 }
 
 const headerMenu = [
@@ -171,11 +205,12 @@ async function query(url, config, params) {
 
 function setStatus(text) { $("status").textContent = text; }
 function statusText() {
-	const narrowed = view.filters.some((f) => f.expr.trim()) || view.search.trim();
+	const narrowed = view.filters.some((f) => f.expr.trim()) || view.search.trim() || view.where.length;
 	const n = lastTotal.toLocaleString();
 	const parts = view.group_by.length
 		? [`${n} groups${narrowed ? ` (from ${fileTotal.toLocaleString()} rows, filtered)` : ""}`, `grouped by ${view.group_by.join(", ")}`]
-		: [`${n} rows${narrowed ? ` (filtered from ${fileTotal.toLocaleString()})` : ""}`, `${view.columns.length} of ${allColumns.length} columns`];
+		: [`${n} rows${narrowed ? ` (filtered from ${fileTotal.toLocaleString()})` : ""}`, `${view.columns.length} of ${allColumns.length} columns`,
+			...view.where.map((w) => `${w.col} ${w.op === "empty" ? "is empty" : `= ${w.value}`}`)];
 	return parts.join(" · ");
 }
 
@@ -287,11 +322,12 @@ $("group-add").addEventListener("change", (e) => addGroup(e.target.value));
 
 function drill(row) {
 	savedView = structuredClone(view);
-	const filters = view.filters.filter((f) => !view.group_by.includes(f.col));
-	for (const g of view.group_by) {
-		filters.push({ col: g, expr: row[g] === null || row[g] === "" ? "empty" : `=${row[g]}` });
-	}
-	Object.assign(view, { filters, group_by: [], aggregates: [], sort: [] });
+	// Exact filters, not "=value" text: values with spaces or a leading "=" or ">" must match only themselves
+	const where = view.group_by.map((g) => (row[g] === null || row[g] === "" ? { col: g, op: "empty" } : { col: g, op: "eq", value: row[g] }));
+	// A group column that was hidden is shown, so the rows' reason for being here is visible
+	const columns = [...view.columns, ...view.group_by.filter((g) => !view.columns.includes(g))];
+	Object.assign(view, { where: [...view.where, ...where], columns, group_by: [], aggregates: [], sort: [] });
+	renderPanel();
 	renderGroupControls();
 	buildTable();
 }
@@ -304,8 +340,15 @@ $("back").addEventListener("click", () => {
 	buildTable();
 });
 
+// Header filters and search reach the view after a 300 ms debounce; catch up before export or stats
+function syncPending() {
+	view.search = $("search").value;
+	if (table && !view.group_by.length) view.filters = table.getHeaderFilters().map((f) => ({ col: f.field, expr: String(f.value ?? "") }));
+}
+
 // ---------- stats ----------
 async function showStats(col) {
+	syncPending();
 	try {
 		const s = await (await api("/api/stats", { col, view })).json();
 		$("stats-title").textContent = `${col} (${s.type})`;
@@ -328,6 +371,7 @@ async function showStats(col) {
 
 // ---------- export ----------
 async function exportView(format) {
+	syncPending();
 	const res = await api("/api/export", { view, format });
 	const cd = res.headers.get("Content-Disposition") || "";
 	const m = cd.match(/filename\*=UTF-8''([^;]+)/);

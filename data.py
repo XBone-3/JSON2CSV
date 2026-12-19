@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import tempfile
 import threading
@@ -33,10 +34,11 @@ class Dataset:
 		if json_type == 'dict':
 			self._pending = (data, stem)
 			return {"keys": list(data.keys())}
-		self._pending = None
 		if json_type != 'list':
 			raise DataError(INVALID)
-		return self._load(*get_table_data(data, 'list'), stem)
+		result = self._load(*get_table_data(data, 'list'), stem)
+		self._pending = None  # only once loaded, so a failed file leaves the old key list usable
+		return result
 
 	def choose_key(self, key):
 		if not self._pending or key not in self._pending[0]:
@@ -47,6 +49,11 @@ class Dataset:
 	def _load(self, headers, rows, stem):
 		if not headers:
 			raise DataError(NO_TABLE)
+		# Ragged list-of-rows files: pad short rows and name extra cells, or DuckDB reads one garbage column
+		rows = [r if isinstance(r, list) else [r] for r in rows]
+		width = max([len(headers)] + [len(r) for r in rows])
+		headers = list(headers) + [f"column{i + 1}" for i in range(len(headers), width)]
+		rows = [r + [None] * (width - len(r)) for r in rows]
 		# One path for every JSON shape: write today's CSV, let DuckDB sniff types over the whole file
 		fd, tmp = tempfile.mkstemp(suffix='.csv')
 		try:
@@ -72,14 +79,14 @@ class Dataset:
 		cur = self.con.cursor()
 		total = cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
 		res = cur.execute(f"{sql} LIMIT ? OFFSET ?", params + [limit, offset])
-		return {"columns": [d[0] for d in res.description], "rows": [list(r) for r in res.fetchall()], "total": total}
+		return {"columns": [d[0] for d in res.description], "rows": [[jsonable(v) for v in r] for r in res.fetchall()], "total": total}
 
 	def stats(self, col, view):
 		columns = self._snapshot()
 		shown = view.get("columns") or [c["name"] for c in columns]
 		# Same filters and search as the table, without grouping, sorting or paging
 		sql, params = build_sql({"columns": shown + ([col] if col not in shown else []),
-			"filters": view.get("filters"), "search": view.get("search")}, columns)
+			"filters": view.get("filters"), "where": view.get("where"), "search": view.get("search")}, columns)
 		c = quote(col)
 		cur = self.con.cursor()
 		distinct, empty, lo, hi = cur.execute(
@@ -87,7 +94,8 @@ class Dataset:
 			params).fetchone()
 		top = cur.execute(f"SELECT {c}, COUNT(*) AS n FROM ({sql}) GROUP BY {c} ORDER BY n DESC, {c} LIMIT 10", params).fetchall()
 		col_type = next(x["type"] for x in columns if x["name"] == col)
-		return {"type": col_type, "distinct": distinct, "empty": empty, "min": lo, "max": hi, "top": [list(r) for r in top]}
+		return {"type": col_type, "distinct": distinct, "empty": empty, "min": jsonable(lo), "max": jsonable(hi),
+			"top": [[jsonable(v), n] for v, n in top]}
 
 	def export(self, view, fmt, path):
 		columns = self._snapshot()
@@ -118,6 +126,16 @@ class Dataset:
 				raise DataError("Open a JSON file first.")
 			return list(self.columns)
 
+def jsonable(v):
+	# Browsers round integers past Number.MAX_SAFE_INTEGER, and NaN/Infinity are not valid JSON: send those as text
+	if isinstance(v, int) and not isinstance(v, bool) and abs(v) > 2 ** 53 - 1:  # Number.MAX_SAFE_INTEGER
+		return str(v)
+	if isinstance(v, float) and not math.isfinite(v):
+		return str(v)
+	return v
+
+INTEGER = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER",
+	"UBIGINT", "UHUGEINT")
 NUMERIC = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER",
 	"UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "DECIMAL")
 AGGREGATES = {"count": "COUNT({})", "sum": "SUM({})", "avg": "AVG({})", "min": "MIN({})", "max": "MAX({})",
@@ -125,6 +143,18 @@ AGGREGATES = {"count": "COUNT({})", "sum": "SUM({})", "avg": "AVG({})", "min": "
 COMPARE = {"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 # Longest prefixes first so ">=" is not read as ">"
 PREFIXES = [(">=", "gte"), ("<=", "lte"), ("!=", "ne"), (">", "gt"), ("<", "lt"), ("=", "eq")]
+
+def number(value, col_type):
+	# Integer columns compare as exact ints: float() would make 2**53 + 1 equal 2**53
+	try:
+		if col_type in INTEGER:
+			try:
+				return int(value)
+			except ValueError:
+				pass
+		return float(value)
+	except (TypeError, ValueError):
+		raise DataError(f"Not a number: {value}")
 
 def is_numeric(col_type):
 	return col_type.split("(")[0] in NUMERIC
@@ -142,6 +172,14 @@ def parse_filter(expr):
 		if expr.startswith(prefix):
 			return op, expr[len(prefix):].strip()
 	return "contains", expr
+
+def count_alias(group_by):
+	# "count", unless a group column already has that name (static/app.js mirrors this rule)
+	name, i = "count", 0
+	while name in group_by:
+		i += 1
+		name = f"count_{i}"
+	return name
 
 def build_sql(view, columns):
 	"""The only place SQL is built: names are checked against the table, values are bound with ?."""
@@ -166,14 +204,26 @@ def build_sql(view, columns):
 			cond = f"({c} IS NULL OR {text} = '')"
 			where.append(cond if op == "empty" else f"NOT {cond}")
 		elif is_numeric(types[f["col"]]):
-			try:
-				params.append(float(value))
-			except ValueError:
-				raise DataError(f"Not a number: {value}")
+			params.append(number(value, types[f["col"]]))
 			where.append(f"{c} {COMPARE[op]} ?")
 		else:
 			where.append(f"{text} {COMPARE[op]} ?")
 			params.append(value)
+
+	# Exact filters from a drilldown: values never go through the typed filter syntax
+	for w in view.get("where") or []:
+		c = col(w.get("col"))
+		op, value = w.get("op"), w.get("value")
+		if op == "empty" or (op == "eq" and value is None):
+			where.append(f"({c} IS NULL OR CAST({c} AS VARCHAR) = '')")
+		elif op != "eq":
+			raise DataError(f"Unknown filter: {op}")
+		elif is_numeric(types[w["col"]]):
+			where.append(f"{c} = ?")
+			params.append(number(value, types[w["col"]]))
+		else:
+			where.append(f"CAST({c} AS VARCHAR) = ?")
+			params.append(str(value).lower() if isinstance(value, bool) else str(value))
 
 	shown = view.get("columns") or list(types)
 	shown_sql = [col(n) for n in shown]
@@ -185,7 +235,8 @@ def build_sql(view, columns):
 	group_by = view.get("group_by") or []
 	if group_by:
 		groups = [col(g) for g in group_by]
-		select, outputs = list(groups) + ['COUNT(*) AS "count"'], list(group_by) + ["count"]
+		count_name = count_alias(group_by)
+		select, outputs = list(groups) + [f"COUNT(*) AS {quote(count_name)}"], list(group_by) + [count_name]
 		for a in view.get("aggregates") or []:
 			fn, name = a.get("fn"), a.get("col")
 			c = col(name)
