@@ -12,6 +12,7 @@ import zlib
 class CurlError(Exception):
 	"""A problem to show the user as-is."""
 
+CURL_AGENT = "curl/8.9.1"
 MAX_BYTES = 512 * 1024 * 1024  # a JSON response this big would not fit in memory as a table anyway
 
 # Flags that take a value we don't use, so the value is not mistaken for the URL
@@ -136,6 +137,8 @@ def fetch(req):
 	"""Make the request; returns the response body. Raises CurlError with what went wrong."""
 	headers = {k: v for k, v in req["headers"].items() if k.lower() not in ("accept-encoding", "content-length", "host")}
 	headers["Accept-Encoding"] = "gzip, deflate"  # only what we can decode (a copied header may ask for br or zstd)
+	# Send what curl would: firewalls such as Cloudflare refuse Python's default agent (error code 1010)
+	default(headers, "User-Agent", CURL_AGENT)
 	data = req["data"].encode() if req["data"] is not None else None
 	r = urllib.request.Request(req["url"], data=data, headers=headers, method=req["method"])
 	ctx = ssl._create_unverified_context() if req["insecure"] else None  # curl -k: the user asked to skip the check

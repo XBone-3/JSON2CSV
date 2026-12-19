@@ -76,6 +76,10 @@ base = f"http://127.0.0.1:{api.server_address[1]}"
 # A copied accept-encoding asking for br/zstd is replaced by what we can decode
 assert fetch(parse_curl(f"curl {base}/gz -H 'accept-encoding: gzip, deflate, br, zstd'")) == b'{"data": [{"a": 1}], "count": 1}'
 assert seen["headers"]["Accept-Encoding"] == "gzip, deflate"
+# curl's agent unless the command sets one (Cloudflare blocks Python's default with "error code: 1010")
+assert seen["headers"]["User-Agent"] == "curl/8.9.1", seen["headers"]
+fetch(parse_curl(f"curl {base}/x -H 'user-agent: Mozilla/5.0'"))
+assert seen["headers"]["User-Agent"] == "Mozilla/5.0", seen["headers"]
 assert fetch(parse_curl(f"curl {base}/p -d 'x=1'")) == b'[{"ok": true}]' and seen["body"] == b"x=1"
 for path, start in (("/html", "The response isn't JSON (text/html): <html>login"), ("/denied", 'The API answered 401 Unauthorized: {"error": "bad token"}')):
 	try:
