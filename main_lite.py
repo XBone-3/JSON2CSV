@@ -39,13 +39,17 @@ def get_table_data(data, json_type, data_key=None):
 			return dict_table(data)
 	return [], []
 
+def cell(v):
+	# Nested values become JSON text: openpyxl rejects dict/list cells, and csv would write Python repr
+	return json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+
 def save_to_excel(path, headers, rows):
-	wb = Workbook()
-	ws = wb.active
+	# write_only streams rows to disk, so large exports don't hold the whole sheet in memory
+	wb = Workbook(write_only=True)
+	ws = wb.create_sheet()
 	ws.append(headers)
 	for row in rows:
-		# openpyxl rejects dict/list cells, so store nested values as JSON text
-		ws.append([json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for v in row])
+		ws.append([cell(v) for v in row])
 	wb.save(path)
 
 def write_csv(f, headers, rows):

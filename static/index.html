@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!-- Tabulator 6.7.1 vendored in static/vendor (MIT) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JSON2CSV</title>
+<link rel="stylesheet" href="/static/vendor/tabulator.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header id="toolbar">
+	<strong class="brand">JSON2CSV</strong>
+	<label class="button">Open file…<input id="file" type="file" accept=".json,application/json" hidden></label>
+	<span id="file-name"></span>
+	<label id="key-wrap" hidden>key <select id="key"></select></label>
+	<span class="spacer"></span>
+	<button id="export-csv" disabled>CSV</button>
+	<button id="export-xlsx" disabled>Excel</button>
+	<button id="copy" disabled>Copy</button>
+</header>
+
+<aside id="columns-panel" hidden>
+	<h2>Columns</h2>
+	<input id="col-search" type="search" placeholder="Find column" aria-label="Find column">
+	<div class="row"><button id="col-all">All</button><button id="col-none">None</button></div>
+	<ul id="col-list"></ul>
+	<p class="hint">Drag to reorder</p>
+</aside>
+
+<main>
+	<div id="controls" hidden>
+		<label>Search all <input id="search" type="search"></label>
+		<span class="filter-help" tabindex="0" aria-describedby="filter-tip">?
+			<span id="filter-tip" role="tooltip">Filter box under each header:<br>
+				<code>lon</code> contains · <code>=x</code> equals · <code>!=x</code> not equals<br>
+				<code>&gt;5</code> <code>&gt;=5</code> <code>&lt;5</code> <code>&lt;=5</code> compare<br>
+				<code>empty</code> / <code>!empty</code><br>Ctrl+click headers to sort by several columns.</span>
+		</span>
+		<div class="group-row">
+			<span>Group by</span><span id="group-chips"></span>
+			<select id="group-add" aria-label="Add group column"><option value="">+ add</option></select>
+		</div>
+		<div class="group-row" id="agg-row" hidden>
+			<span>Aggregates</span><span id="agg-chips"></span>
+			<select id="agg-col" aria-label="Aggregate column"><option value="">+ column</option></select>
+			<select id="agg-fn" aria-label="Aggregate function"></select>
+			<button id="agg-add">Add</button>
+		</div>
+		<button id="back" hidden>← Back to groups</button>
+	</div>
+	<div id="drop" class="drop">
+		<p>Drop a JSON file here, or use <strong>Open file…</strong></p>
+		<p class="hint">A list of objects, a list of rows with a header row first, or either one under a key.</p>
+	</div>
+	<div id="table"></div>
+	<p id="no-cols" hidden>No columns selected.</p>
+</main>
+
+<footer id="status" aria-live="polite"></footer>
+<div id="toast" role="alert" hidden></div>
+<dialog id="stats"><h3 id="stats-title"></h3><table id="stats-body"></table><form method="dialog"><button>Close</button></form></dialog>
+
+<script src="/static/vendor/tabulator.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
