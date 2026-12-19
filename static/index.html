@@ -3,62 +3,76 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>JSON2CSV</title>
 <link rel="stylesheet" href="/static/vendor/tabulator.min.css">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <header id="toolbar">
-	<strong class="brand">JSON2CSV</strong>
+	<span class="brand" aria-label="JSON2CSV"><span class="brand-brace" aria-hidden="true">{ }</span>JSON2CSV</span>
 	<label class="button">Open file…<input id="file" type="file" accept=".json,application/json" hidden></label>
 	<span id="file-name"></span>
-	<label id="key-wrap" hidden>key <select id="key"></select></label>
+	<label id="key-wrap" class="key-pick" hidden>Data key <select id="key"></select></label>
 	<span class="spacer"></span>
-	<button id="export-csv" disabled>CSV</button>
-	<button id="export-xlsx" disabled>Excel</button>
-	<button id="copy" disabled>Copy</button>
+	<div class="exports" role="group" aria-label="Export the current view">
+		<button id="export-csv" disabled>CSV</button>
+		<button id="export-xlsx" disabled>Excel</button>
+		<button id="copy" disabled>Copy</button>
+	</div>
 </header>
 
 <aside id="columns-panel" hidden>
-	<h2>Columns</h2>
-	<input id="col-search" type="search" placeholder="Find column" aria-label="Find column">
-	<div class="row"><button id="col-all">All</button><button id="col-none">None</button></div>
+	<div class="panel-head"><h2>Columns</h2><span id="col-count"></span></div>
+	<input id="col-search" type="search" placeholder="Find a column" aria-label="Find a column">
+	<div class="row"><button id="col-all" class="quiet">Show all</button><button id="col-none" class="quiet">Hide all</button></div>
 	<ul id="col-list"></ul>
-	<p class="hint">Drag to reorder</p>
+	<p class="hint">Drag a column to reorder it.</p>
 </aside>
 
 <main>
 	<div id="controls" hidden>
-		<label>Search all <input id="search" type="search"></label>
-		<span class="filter-help" tabindex="0" aria-describedby="filter-tip">?
-			<span id="filter-tip" role="tooltip">Filter box under each header:<br>
-				<code>lon</code> contains · <code>=x</code> equals · <code>!=x</code> not equals<br>
-				<code>&gt;5</code> <code>&gt;=5</code> <code>&lt;5</code> <code>&lt;=5</code> compare<br>
-				<code>empty</code> / <code>!empty</code><br>Ctrl+click headers to sort by several columns.</span>
-		</span>
-		<div class="group-row">
-			<span>Group by</span><span id="group-chips"></span>
-			<select id="group-add" aria-label="Add group column"><option value="">+ add</option></select>
+		<div class="search-wrap">
+			<input id="search" type="search" placeholder="Search all visible columns" aria-label="Search all visible columns">
+			<span class="filter-help" tabindex="0" aria-describedby="filter-tip">?
+				<span id="filter-tip" role="tooltip">
+					<strong>Filter boxes under each header</strong>
+					<span><code>lon</code> contains</span>
+					<span><code>=x</code> equals, <code>!=x</code> doesn't equal</span>
+					<span><code>&gt;5</code> <code>&gt;=5</code> <code>&lt;5</code> <code>&lt;=5</code> compares</span>
+					<span><code>empty</code> or <code>!empty</code></span>
+					<span>Ctrl+click headers to sort by several columns.</span>
+				</span>
+			</span>
 		</div>
-		<div class="group-row" id="agg-row" hidden>
-			<span>Aggregates</span><span id="agg-chips"></span>
-			<select id="agg-col" aria-label="Aggregate column"><option value="">+ column</option></select>
-			<select id="agg-fn" aria-label="Aggregate function"></select>
-			<button id="agg-add">Add</button>
+		<div class="lens" id="lens">
+			<div class="group-row">
+				<span class="lens-label">Group by</span><span id="group-chips"></span>
+				<select id="group-add" aria-label="Add a group column"><option value="">Add column</option></select>
+			</div>
+			<div class="group-row" id="agg-row" hidden>
+				<span class="lens-label">Totals</span><span id="agg-chips"></span>
+				<select id="agg-col" aria-label="Column to total"></select>
+				<select id="agg-fn" aria-label="How to total it"></select>
+				<button id="agg-add" class="quiet">Add total</button>
+			</div>
+			<button id="back" hidden>← Back to groups</button>
 		</div>
-		<button id="back" hidden>← Back to groups</button>
 	</div>
 	<div id="drop" class="drop">
-		<p>Drop a JSON file here, or use <strong>Open file…</strong></p>
+		<div class="drop-brace" aria-hidden="true">{ }</div>
+		<p class="drop-title">Drop a JSON file here</p>
 		<p class="hint">A list of objects, a list of rows with a header row first, or either one under a key.</p>
+		<label class="button primary">Open file…<input type="file" accept=".json,application/json" hidden data-open></label>
 	</div>
-	<div id="table"></div>
-	<p id="no-cols" hidden>No columns selected.</p>
+	<div id="table" hidden></div>
+	<p id="no-cols" class="empty-note" hidden>Every column is hidden. Tick one in the Columns list to see rows.</p>
 </main>
 
 <footer id="status" aria-live="polite"></footer>
 <div id="toast" role="alert" hidden></div>
-<dialog id="stats"><h3 id="stats-title"></h3><table id="stats-body"></table><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="stats"><h3 id="stats-title"></h3><table id="stats-body"></table><form method="dialog"><button class="quiet">Close</button></form></dialog>
 
 <script src="/static/vendor/tabulator.min.js"></script>
 <script src="/static/app.js"></script>

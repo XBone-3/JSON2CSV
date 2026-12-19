@@ -115,6 +115,14 @@ function loaded(r) {
 }
 
 // ---------- the table ----------
+const emptyGroup = (cell) => {
+	const v = cell.getValue();
+	if (v !== null && v !== "") return String(v);
+	const s = document.createElement("span");
+	s.className = "empty-value";
+	s.textContent = "(empty)";
+	return s;
+};
 const titleText = (cell) => { const s = document.createElement("span"); s.textContent = cell.getValue(); return s; };
 
 function columnDefs() {
@@ -130,6 +138,8 @@ function columnDefs() {
 		headerFilterPlaceholder: "filter…",
 		headerMenu: grouped ? undefined : headerMenu,
 		hozAlign: (grouped && !view.group_by.includes(name)) || isNumeric(name) ? "right" : "left",
+		// An empty group value gets a visible label, so it can be found and clicked
+		formatter: grouped && view.group_by.includes(name) ? emptyGroup : "plaintext",
 	}));
 }
 
@@ -154,6 +164,9 @@ function buildTable() {
 	$("no-cols").hidden = !empty;
 	$("table").hidden = empty;
 	$("table").classList.toggle("grouped", view.group_by.length > 0);
+	// The marigold "lens" styling shows while the view is a summary or a drilled-in slice
+	document.body.classList.toggle("is-grouped", view.group_by.length > 0);
+	document.body.classList.toggle("is-drilled", view.where.length > 0);
 	$("back").hidden = !savedView;
 	if (empty) { setStatus(statusText()); return; }
 	const defs = columnDefs();
@@ -162,7 +175,7 @@ function buildTable() {
 	view.sort = view.sort.filter((s) => fields.has(s.col));
 	table = new Tabulator("#table", {
 		height: "100%",
-		layout: "fitDataStretch",
+		layout: view.group_by.length ? "fitDataFill" : "fitDataStretch",
 		nestedFieldSeparator: false,  // column names like "a.b" are plain names, not paths
 		movableColumns: !view.group_by.length,
 		columns: defs,
@@ -203,15 +216,24 @@ async function query(url, config, params) {
 	}
 }
 
-function setStatus(text) { $("status").textContent = text; }
+// Status is a row of separate items: a plain string, or [text, className] pairs
+function setStatus(parts) {
+	$("status").replaceChildren(...(typeof parts === "string" ? [[parts, ""]] : parts).map(([text, cls]) => {
+		const span = document.createElement("span");
+		span.textContent = text;
+		if (cls) span.className = cls;
+		return span;
+	}));
+}
 function statusText() {
 	const narrowed = view.filters.some((f) => f.expr.trim()) || view.search.trim() || view.where.length;
 	const n = lastTotal.toLocaleString();
-	const parts = view.group_by.length
-		? [`${n} groups${narrowed ? ` (from ${fileTotal.toLocaleString()} rows, filtered)` : ""}`, `grouped by ${view.group_by.join(", ")}`]
-		: [`${n} rows${narrowed ? ` (filtered from ${fileTotal.toLocaleString()})` : ""}`, `${view.columns.length} of ${allColumns.length} columns`,
-			...view.where.map((w) => `${w.col} ${w.op === "empty" ? "is empty" : `= ${w.value}`}`)];
-	return parts.join(" · ");
+	const from = narrowed ? [[`filtered from ${fileTotal.toLocaleString()} rows`, ""]] : [];
+	if (view.group_by.length) {
+		return [[`${n} ${lastTotal === 1 ? "group" : "groups"}`, "count"], ...from, [`Grouped by ${view.group_by.join(", ")}`, "lens-note"]];
+	}
+	return [[`${n} ${lastTotal === 1 ? "row" : "rows"}`, "count"], ...from, [`${view.columns.length} of ${allColumns.length} columns shown`, ""],
+		...view.where.map((w) => [`${w.col} ${w.op === "empty" ? "is empty" : `is ${w.value}`}`, "lens-note"])];
 }
 
 // ---------- column panel ----------
@@ -242,6 +264,7 @@ function renderPanel() {
 		});
 		return li;
 	}));
+	$("col-count").textContent = `${view.columns.length} of ${allColumns.length}`;
 	filterPanel();
 }
 
@@ -285,14 +308,14 @@ function renderGroupControls() {
 		renderGroupControls();
 		buildTable();
 	})));
-	$("group-add").replaceChildren(new Option("+ add", ""), ...names.filter((n) => !view.group_by.includes(n)).map((n) => new Option(n, n)));
+	$("group-add").replaceChildren(new Option("Add column", ""), ...names.filter((n) => !view.group_by.includes(n)).map((n) => new Option(n, n)));
 	$("agg-row").hidden = !view.group_by.length;
 	$("agg-chips").replaceChildren(...view.aggregates.map((a) => chip(`${FNS[a.fn]}(${a.col})`, () => {
 		view.aggregates = view.aggregates.filter((x) => x !== a);
 		renderGroupControls();
 		buildTable();
 	})));
-	$("agg-col").replaceChildren(new Option("+ column", ""), ...names.map((n) => new Option(n, n)));
+	$("agg-col").replaceChildren(new Option("Column…", ""), ...names.map((n) => new Option(n, n)));
 	renderFns();
 }
 
@@ -346,16 +369,25 @@ function syncPending() {
 	if (table && !view.group_by.length) view.filters = table.getHeaderFilters().map((f) => ({ col: f.field, expr: String(f.value ?? "") }));
 }
 
+// Database type names in words people use
+function typeName(t) {
+	if (t === "VARCHAR") return "text";
+	if (t === "BOOLEAN") return "true or false";
+	if (t === "DOUBLE") return "number";
+	return NUMERIC.includes(t.split("(")[0]) ? "whole number" : t.toLowerCase();
+}
+
 // ---------- stats ----------
 async function showStats(col) {
 	syncPending();
 	try {
 		const s = await (await api("/api/stats", { col, view })).json();
-		$("stats-title").textContent = `${col} (${s.type})`;
-		const rows = [["Distinct", s.distinct], ["Empty", s.empty], ["Min", s.min], ["Max", s.max], ["Top values", ""],
+		$("stats-title").textContent = `${col} (${typeName(s.type)})`;
+		const rows = [["Distinct values", s.distinct], ["Empty", s.empty], ["Smallest", s.min], ["Largest", s.max], ["Most common", "", "section"],
 			...s.top.map(([v, n]) => [v === null ? "(empty)" : String(v), n])];
-		$("stats-body").replaceChildren(...rows.map(([k, v]) => {
+		$("stats-body").replaceChildren(...rows.map(([k, v, cls]) => {
 			const tr = document.createElement("tr");
+			if (cls) tr.className = cls;
 			for (const x of [k, v === null ? "" : typeof v === "number" ? v.toLocaleString() : v]) {
 				const td = document.createElement("td");
 				td.textContent = x;
@@ -405,7 +437,9 @@ $("copy").addEventListener("click", async () => {
 });
 
 // ---------- file picking and drag-and-drop ----------
-$("file").addEventListener("change", (e) => { openFile(e.target.files[0]); e.target.value = ""; });
+for (const input of [$("file"), document.querySelector("[data-open]")]) {
+	input.addEventListener("change", (e) => { openFile(e.target.files[0]); e.target.value = ""; });
+}
 $("key").addEventListener("change", (e) => chooseKey(e.target.value));
 document.addEventListener("dragover", (e) => {
 	if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); document.body.classList.add("dragging"); }

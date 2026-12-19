@@ -14,6 +14,7 @@ Two versions:
   After you pick the file, choose the key in the window.
 
 Nested values (objects or lists inside a cell) are written as JSON text.
+In the web explorer, a column that holds only numbers (or only true/false) sorts and filters as numbers. Anything else, including text that looks like a number such as `"00123"` or `"2.50"`, stays text exactly as written.
 
 ## Getting Started
 
