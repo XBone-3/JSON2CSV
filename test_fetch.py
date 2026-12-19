@@ -41,7 +41,12 @@ fails("curl ftp://x.test/f", "Only http and https")
 fails("curl -F file=@a.json https://x.test", "File uploads")
 fails("curl -d @body.json https://x.test", "Reading the request body from a file")
 fails("curl 'https://x.test", "Could not read the command")
-assert label("https://api.example.com/v1/my%20items?x=1") == "my items" and label("https://api.example.com/") == "api.example.com"
+assert label("https://api.example.com/v1/items?x=1") == "items" and label("https://api.example.com/") == "api.example.com"
+# Trailing values are skipped: the real API from the 1010 bug was named "Y"
+assert label('https://x.test/EBS/20D/getDocumentsForReceiving/7925/%22null%22/%22Y%22') == "getDocumentsForReceiving"
+# An unknown option's value is not kept as the URL once the real one comes
+assert parse_curl("curl --max-redirs 5 https://x.test/u")["url"] == "https://x.test/u"
+assert parse_curl("curl https://x.test/u --max-redirs 5")["url"] == "https://x.test/u"
 
 # --- fetching, against a local server
 seen = {}

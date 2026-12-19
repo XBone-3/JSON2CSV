@@ -18,8 +18,6 @@ MAX_BYTES = 512 * 1024 * 1024  # a JSON response this big would not fit in memor
 # Flags that take a value we don't use, so the value is not mistaken for the URL
 SKIP_VALUE = {"-o", "--output", "-w", "--write-out", "--retry", "--connect-timeout", "-x", "--proxy",
 	"-c", "--cookie-jar", "-D", "--dump-header", "-r", "--range", "--cacert", "--cert", "--key", "-E"}
-SKIP_FLAG = {"-s", "--silent", "-S", "--show-error", "-v", "--verbose", "-i", "--include", "-L", "--location",
-	"-f", "--fail", "-g", "--globoff", "--compressed", "--http1.1", "--http2", "-#", "--progress-bar", "-N", "--no-buffer"}
 ANSI_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "'": "'", '"': '"', "\\": "\\", "e": "\x1b", "0": "\0"}
 
 def normalize(command):
@@ -37,6 +35,9 @@ def normalize(command):
 			m.group(1))
 		return shlex.quote(body)
 	return re.sub(r"\$'((?:[^'\\]|\\.)*)'", ansi, text)
+
+def is_http(text):
+	return re.match(r"https?://", text, re.I) is not None
 
 def default(headers, name, value):
 	# Header names ignore case: a copied "content-type" must not get a second, different Content-Type
@@ -108,13 +109,13 @@ def parse_curl(command):
 			raise CurlError(f"File uploads ({a}) aren't supported.")
 		elif a in SKIP_VALUE:
 			value(a)
-		elif a in SKIP_FLAG or a.startswith("-"):
-			continue  # output and display options don't change the response; unknown flags are skipped the same way
-		elif url is None:
-			url = a
+		elif a.startswith("-"):
+			continue  # display options (-s, -L, --compressed…) don't change the response; unknown flags are skipped too
+		elif url is None or (is_http(a) and not is_http(url)):
+			url = a  # an unknown option's value (--max-redirs 5) may land here first; a real http(s) URL replaces it
 	if not url:
 		raise CurlError("No URL found in the command.")
-	if not re.match(r"https?://", url, re.I):
+	if not is_http(url):
 		if "://" in url:
 			raise CurlError("Only http and https URLs are supported.")
 		url = "http://" + url  # curl's default for a bare host
@@ -128,10 +129,12 @@ def parse_curl(command):
 		"data": body, "insecure": insecure, "timeout": timeout}
 
 def label(url):
-	"""A short name for the data: the URL's last path part, else its host."""
+	"""A short name for the data: the last path part that reads as a name, else its host.
+
+	APIs often end the path with values (/getDocuments/7925/"null"/"Y"); the name is the part before them."""
 	parts = urllib.parse.urlsplit(url)
-	last = [p for p in parts.path.split("/") if p]
-	return urllib.parse.unquote(last[-1]) if last else parts.hostname or "api"
+	names = [p for p in map(urllib.parse.unquote, parts.path.split("/")) if re.fullmatch(r"[A-Za-z][\w.-]+", p)]
+	return names[-1] if names else parts.hostname or "api"
 
 def fetch(req):
 	"""Make the request; returns the response body. Raises CurlError with what went wrong."""
