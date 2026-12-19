@@ -100,4 +100,42 @@ assert [r[0] for r in q({"columns": ["name"]})["rows"]] == ["Ann", "Bob", "Cy"]
 assert [r[0] for r in q({"group_by": ["city"]})["rows"]] == ["London", "Paris"]
 assert [r[0] for r in q({"group_by": ["city"], "sort": [{"col": "count", "dir": "asc"}]})["rows"]] == ["Paris", "London"]
 
+# --- stats and export
+import csv, os, tempfile
+import data as D
+from openpyxl import load_workbook
+s = ds.stats("city", {})
+assert s["distinct"] == 2 and s["top"][0] == ["London", 2] and s["empty"] == 0, s
+assert ds.stats("x.y", {})["empty"] == 1
+assert ds.stats("amt", {"filters": [{"col": "city", "expr": "=Paris"}]})["max"] == 200
+assert ds.stats("amt", {"group_by": ["city"]})["distinct"] == 3  # grouping is ignored
+view = {"columns": ["name", "amt"], "filters": [{"col": "amt", "expr": ">20"}],
+        "sort": [{"col": "amt", "dir": "asc"}], "offset": 1, "limit": 1}
+p = os.path.join(tempfile.gettempdir(), "json2csv_exp.csv")
+ds.export(view, "csv", p)
+with open(p, encoding="utf-8", newline="") as f:
+	got = list(csv.reader(f))
+full = dict(view, offset=0, limit=1000)
+assert got == [["name", "amt"]] + [[str(v) for v in r] for r in ds.query(full)["rows"]], got  # offset/limit ignored
+assert len(got) == 3
+ds.export({"group_by": ["city"]}, "csv", p)
+with open(p, encoding="utf-8", newline="") as f:
+	assert next(csv.reader(f)) == ["city", "count"]
+os.remove(p)
+n = Dataset()
+n.open_bytes(json.dumps([{"j": {"k": 1}}]).encode(), 'n.json')
+x = p + ".xlsx"
+n.export({}, "xlsx", x)
+assert load_workbook(x).active["A2"].value == '{"k": 1}'
+os.remove(x)
+D.EXCEL_MAX_ROWS = 2
+try:
+	ds.export({}, "xlsx", x)
+	assert False
+except DataError as e:
+	assert str(e) == "Too many rows for Excel; use CSV"
+finally:
+	D.EXCEL_MAX_ROWS = 1048575
+assert not os.path.exists(x)
+
 print("ok")

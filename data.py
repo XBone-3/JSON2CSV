@@ -5,10 +5,12 @@ import threading
 
 import duckdb
 
-from main_lite import cell, determine_json_structure, get_table_data, write_csv
+from main_lite import cell, determine_json_structure, get_table_data, save_to_excel, write_csv
 
 INVALID = "Unsupported or invalid JSON structure."
 NO_TABLE = "No table found. Expected a list of objects, or a list of rows with a header row first."
+
+EXCEL_MAX_ROWS = 1048575  # Excel's sheet limit minus the header row
 
 class DataError(Exception):
 	"""A problem to show the user as-is."""
@@ -71,6 +73,44 @@ class Dataset:
 		total = cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
 		res = cur.execute(f"{sql} LIMIT ? OFFSET ?", params + [limit, offset])
 		return {"columns": [d[0] for d in res.description], "rows": [list(r) for r in res.fetchall()], "total": total}
+
+	def stats(self, col, view):
+		columns = self._snapshot()
+		shown = view.get("columns") or [c["name"] for c in columns]
+		# Same filters and search as the table, without grouping, sorting or paging
+		sql, params = build_sql({"columns": shown + ([col] if col not in shown else []),
+			"filters": view.get("filters"), "search": view.get("search")}, columns)
+		c = quote(col)
+		cur = self.con.cursor()
+		distinct, empty, lo, hi = cur.execute(
+			f"SELECT COUNT(DISTINCT {c}), COUNT(*) FILTER ({c} IS NULL OR CAST({c} AS VARCHAR) = ''), MIN({c}), MAX({c}) FROM ({sql})",
+			params).fetchone()
+		top = cur.execute(f"SELECT {c}, COUNT(*) AS n FROM ({sql}) GROUP BY {c} ORDER BY n DESC, {c} LIMIT 10", params).fetchall()
+		col_type = next(x["type"] for x in columns if x["name"] == col)
+		return {"type": col_type, "distinct": distinct, "empty": empty, "min": lo, "max": hi, "top": [list(r) for r in top]}
+
+	def export(self, view, fmt, path):
+		columns = self._snapshot()
+		sql, params = build_sql(view, columns)  # offset/limit are never part of build_sql
+		cur = self.con.cursor()
+		if fmt == "xlsx":
+			if cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0] > EXCEL_MAX_ROWS:
+				raise DataError("Too many rows for Excel; use CSV")
+		elif fmt != "csv":
+			raise DataError(f"Unknown format: {fmt}")
+		res = cur.execute(sql, params)
+		headers = [d[0] for d in res.description]
+		def batches():
+			while True:
+				chunk = res.fetchmany(10000)
+				if not chunk:
+					return
+				yield from chunk
+		if fmt == "csv":
+			with open(path, 'w', newline='', encoding='utf-8') as f:
+				write_csv(f, headers, batches())
+		else:
+			save_to_excel(path, headers, batches())
 
 	def _snapshot(self):
 		with self.lock:
