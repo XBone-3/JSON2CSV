@@ -52,6 +52,7 @@ In the main window, click **Open Web Explorer**.
 This starts a local server on your machine only (127.0.0.1), opens the browser, and shows a **server log** window with the address and each request. Failed requests show in red. Closing the log window only hides it: click **Server log** in the main window to bring it back. The server stops when the main window is closed.
 
 1. Drop a `.json` file on the page, or click **Open file…**. If the file is an object, pick the data key.
+   To load from an API instead, click **Paste cURL…** (or just paste anywhere on the page). In your browser's developer tools, open **Network**, right-click the request and choose **Copy → Copy as cURL** (bash or cmd). The app makes the request itself, so it works for APIs the browser would block, and with the same cookies and tokens as the copied request. Supported: `-X`, `-H`, `-d`/`--data-raw`/`--data-binary`/`--data-urlencode`, `--json`, `-G`, `-u`, `-b`, `-A`, `-e`, `-k`, `-m`. File uploads (`-F`, `@file`) are not. If the response is an object, the first key that holds a table is picked for you. The command is never saved, and the server log shows only the method and the URL without its query string.
 2. Shape the data:
    - **Columns** panel: tick columns to show or hide them, drag them to reorder, search by name, All / None.
    - **Sort**: click a header. Ctrl+click adds more sort columns.
@@ -77,6 +78,7 @@ A 50 MB file opens in under 10 seconds. Memory use is about 6–8 times the file
 python test_main_lite.py
 python test_data.py
 python test_app.py
+python test_fetch.py
 ```
 
 Each prints `ok` when all checks pass.

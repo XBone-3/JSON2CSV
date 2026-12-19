@@ -22,7 +22,7 @@ assert ds.columns[0]["type"] in ("BIGINT", "INTEGER"), ds.columns  # numbers sta
 
 # Dict root: keys first; a key holding no table errors but another key still works
 ds, r = load({"meta": 5, "items": items})
-assert r == {"keys": ["meta", "items"]}
+assert r == {"keys": ["meta", "items"], "suggested": "items"}  # meta holds no table
 try:
 	ds.choose_key("meta")
 	assert False

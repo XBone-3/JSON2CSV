@@ -35,7 +35,9 @@ class Dataset:
 		stem = os.path.splitext(os.path.basename(name))[0]
 		if json_type == 'dict':
 			self._pending = (data, stem)
-			return {"keys": list(data.keys())}
+			# API responses wrap the list beside counts and links ({"meta": ..., "data": [...]}): start on the first key holding a table
+			tables = [k for k, v in data.items() if get_table_data(v, 'list')[0]]
+			return {"keys": list(data.keys()), "suggested": tables[0] if tables else None}
 		if json_type != 'list':
 			raise DataError(INVALID)
 		result = self._load(*get_table_data(data, 'list'), stem)

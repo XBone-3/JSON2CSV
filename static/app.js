@@ -44,28 +44,41 @@ function toast(msg, info) {
 	toastTimer = setTimeout(() => { t.hidden = true; }, info ? 3000 : 6000);
 }
 
-// ---------- open a file ----------
+// ---------- open a file or an API response ----------
 async function openFile(file) {
-	if (!file || groupPage) return;  // a group page shows the main page's file; opening another would change that page too
-	setStatus(`Loading ${(file.size / 1048576).toFixed(1)} MB…`);
-	// If the new file fails, the old data stays loaded, so put its name and keys back too
+	if (!file) return;
+	try {
+		await openSource(`Loading ${(file.size / 1048576).toFixed(1)} MB…`, () => api("/api/file", file, file.name), file.name);
+	} catch (e) {
+		toast(e.message);
+	}
+}
+
+// Both a file and a fetched response arrive as JSON the server loads. Throws what went wrong for the caller to show.
+async function openSource(loading, request, name) {
+	if (groupPage) return;  // a group page shows the main page's data; loading other data would change that page too
+	setStatus(loading);
+	// If the new data fails, the old data stays loaded, so put its name and keys back too
 	const before = { name: $("file-name").textContent, keys: [...$("key").options], key: $("key").value, hidden: $("key-wrap").hidden };
 	try {
-		const r = await (await api("/api/file", file, file.name)).json();
-		$("file-name").textContent = file.name;
+		const r = await (await request()).json();
+		name = r.name || name;
+		$("file-name").textContent = name;
 		if (r.keys) {
 			const sel = $("key");
 			sel.replaceChildren(...r.keys.map((k) => new Option(k, k)));
 			$("key-wrap").hidden = false;
 			if (!r.keys.length) throw new Error("No table found. Expected a list of objects, or a list of rows with a header row first.");
-			// First key has no table: show this file's key picker, and stop showing the old file's data
-			if (!(await chooseKey(r.keys[0]))) clearData(`Pick a data key for ${file.name}`);
+			// Start on the key the server found a table under (API responses put counts and links beside the list)
+			const key = r.suggested ?? r.keys[0];
+			sel.value = key;
+			// No key holds a table: show this data's key picker, and stop showing the old data
+			if (!(await chooseKey(key))) clearData(`Pick a data key for ${name}`);
 		} else {
 			$("key-wrap").hidden = true;
 			loaded(r);
 		}
 	} catch (e) {
-		toast(e.message);
 		if (table) {
 			$("file-name").textContent = before.name;
 			$("key").replaceChildren(...before.keys);
@@ -73,8 +86,61 @@ async function openFile(file) {
 			$("key-wrap").hidden = before.hidden;
 		}
 		setStatus(table ? statusText() : "");
+		throw e;
 	}
 }
+
+// ---------- load from an API with a pasted cURL command ----------
+// The server makes the request: the browser itself may not call other sites (CORS), and the command often carries cookies or tokens
+const isCurl = (text) => /^\s*curl(\.exe)?\s/i.test(text);
+
+function openCurlDialog(text) {
+	if (groupPage) return;
+	if (text !== undefined) $("curl-text").value = text.trim();
+	$("curl-error").hidden = true;
+	if (!$("curl").open) $("curl").showModal();
+	$("curl-text").focus();
+}
+
+let fetching = false;
+async function fetchCurl() {
+	const command = $("curl-text").value.trim();
+	if (fetching) return;
+	if (!isCurl(command)) {
+		$("curl-error").textContent = "Paste a command that starts with curl.";
+		$("curl-error").hidden = false;
+		return;
+	}
+	fetching = true;
+	$("curl-go").disabled = true;
+	$("curl-go").firstChild.textContent = "Fetching… ";
+	$("curl-error").hidden = true;
+	try {
+		await openSource("Fetching from the API…", () => api("/api/curl", { command }));
+		$("curl").close();
+	} catch (e) {
+		$("curl-error").textContent = e.message;
+		$("curl-error").hidden = false;
+	} finally {
+		fetching = false;
+		$("curl-go").disabled = false;
+		$("curl-go").firstChild.textContent = "Fetch ";
+	}
+}
+
+for (const b of document.querySelectorAll("[data-curl]")) b.addEventListener("click", () => openCurlDialog());
+$("curl-go").addEventListener("click", fetchCurl);
+$("curl-cancel").addEventListener("click", () => $("curl").close());
+$("curl-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fetchCurl(); } });
+// Pasting a cURL command anywhere outside a text box fetches it straight away; the dialog shows progress and any error
+document.addEventListener("paste", (e) => {
+	if (e.target.closest("input, textarea, select, [contenteditable]") || groupPage) return;
+	const text = e.clipboardData.getData("text");
+	if (!isCurl(text)) return;
+	e.preventDefault();
+	openCurlDialog(text);
+	fetchCurl();
+});
 
 function clearData(message) {
 	if (table) { table.destroy(); table = null; }

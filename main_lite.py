@@ -151,6 +151,17 @@ def make_server(ds, port=0, log=None):
 					raise DataError("Request body is not valid JSON.")
 				if not isinstance(body, dict):
 					raise DataError("Request body must be a JSON object.")
+				if path == "/api/curl":
+					from fetch import CurlError, fetch, label, parse_curl
+					try:
+						req = parse_curl(body.get("command") or "")
+						raw = fetch(req)
+					except CurlError as e:
+						raise DataError(str(e))
+					# The command may hold tokens: only the URL goes to the log, never the headers or body
+					if log:
+						log(f"{self.log_date_time_string()}  cURL {req['method']} {req['url'].split('?')[0]}")
+					return self.send_json(200, {**ds.open_bytes(raw, label(req["url"])), "name": label(req["url"])})
 				if path == "/api/info":
 					return self.send_json(200, ds.info())
 				if path == "/api/table":

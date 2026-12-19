@@ -156,7 +156,7 @@ body.is-grouped .lens, body.is-drilled .lens { border-left-color: var(--lens); }
 .chip button { height: 22px; width: 22px; padding: 0; justify-content: center; background: none; border: 0; border-radius: 50%; color: inherit; }
 .chip button:hover:not(:disabled) { background: color-mix(in srgb, var(--lens) 25%, transparent); }
 /* A group page shows the main page's file: no opening another one here, and no drop zone flash before it loads */
-body.group-page #toolbar label.button, body.group-page #key-wrap, body.group-page .drop { display: none; }
+body.group-page #toolbar label.button, body.group-page [data-curl], body.group-page #key-wrap, body.group-page .drop { display: none; }
 body.group-page #file-name { color: var(--lens-ink); font-weight: 600; max-width: 60ch; }
 
 /* ---------- empty state ---------- */
@@ -250,13 +250,26 @@ body.dragging #table { outline: 2px dashed var(--focus); outline-offset: 4px; }
 #toast.info { background: var(--ink); color: var(--paper); }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } }
 
-#stats {
+#stats, #curl {
 	min-width: 300px; padding: 18px 20px;
 	background: var(--surface); color: var(--ink);
 	border: 1px solid var(--line-strong); border-radius: 10px;
 	box-shadow: 0 16px 48px rgb(0 0 0 / .22);
 }
-#stats::backdrop { background: rgb(18 22 29 / .35); }
+#curl { width: min(720px, 92vw); }
+#curl h3 { margin: 0 0 6px; font: 600 17px var(--label); }
+#curl textarea {
+	display: block; width: 100%; margin: 12px 0 8px; padding: 10px;
+	background: var(--surface-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--radius);
+	font: 12.5px/1.5 Consolas, "Cascadia Mono", monospace; resize: vertical;
+}
+#curl textarea:focus { border-color: var(--focus); outline: none; }
+#curl-error { margin: 10px 0 0; padding: 8px 10px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); border-radius: var(--radius); overflow-wrap: anywhere; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.dialog-actions kbd { font: 11px var(--ui); opacity: .75; }
+.drop-actions { display: flex; gap: 8px; margin-top: 8px; }
+.drop .drop-actions .button { margin-top: 0; }
+#curl::backdrop, #stats::backdrop { background: rgb(18 22 29 / .35); }
 #stats h3 { margin: 0 0 12px; font: 600 17px var(--label); overflow-wrap: anywhere; }
 #stats table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 #stats td { padding: 4px 0; border-bottom: 1px solid var(--line); }

@@ -27,7 +27,7 @@ s, _, b = post("/api/query", {})
 assert s == 400 and json.loads(b)["error"] == "Open a JSON file first."
 # Dates, decimals and booleans must serialize
 s, _, b = post("/api/file", b'{"k": [{"d": "2024-01-01", "v": 1.5, "ok": true}]}', {"X-Filename": "my%20data.json"})
-assert s == 200 and json.loads(b) == {"keys": ["k"]}, b
+assert s == 200 and json.loads(b) == {"keys": ["k"], "suggested": "k"}, b
 s, _, b = post("/api/table", {"key": "k"})
 assert s == 200 and json.loads(b)["total"] == 1
 s, _, b = post("/api/query", {})
