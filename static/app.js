@@ -5,8 +5,11 @@ const view = { columns: [], sort: [], filters: [], where: [], search: "", group_
 let allColumns = [];   // [{name, type}] in panel order
 let fileTotal = 0;     // rows in the file, for "filtered from"
 let lastTotal = 0;
-let savedView = null;  // the grouped view to return to after a drilldown
+let version = 0;       // which load of the file this page shows; a group page sends it so a newer file can't answer
 let table = null;
+// A group page is this same page opened in a new tab with its view in the URL hash
+const groupPage = location.hash.length > 1;
+const stamped = (v) => ({ ...v, version: groupPage ? version : undefined });
 
 const $ = (id) => document.getElementById(id);
 const NUMERIC = ["TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT",
@@ -41,28 +44,41 @@ function toast(msg, info) {
 	toastTimer = setTimeout(() => { t.hidden = true; }, info ? 3000 : 6000);
 }
 
-// ---------- open a file ----------
+// ---------- open a file or an API response ----------
 async function openFile(file) {
 	if (!file) return;
-	setStatus(`Loading ${(file.size / 1048576).toFixed(1)} MB…`);
-	// If the new file fails, the old data stays loaded, so put its name and keys back too
+	try {
+		await openSource(`Loading ${(file.size / 1048576).toFixed(1)} MB…`, () => api("/api/file", file, file.name), file.name);
+	} catch (e) {
+		toast(e.message);
+	}
+}
+
+// Both a file and a fetched response arrive as JSON the server loads. Throws what went wrong for the caller to show.
+async function openSource(loading, request, name) {
+	if (groupPage) return;  // a group page shows the main page's data; loading other data would change that page too
+	setStatus(loading);
+	// If the new data fails, the old data stays loaded, so put its name and keys back too
 	const before = { name: $("file-name").textContent, keys: [...$("key").options], key: $("key").value, hidden: $("key-wrap").hidden };
 	try {
-		const r = await (await api("/api/file", file, file.name)).json();
-		$("file-name").textContent = file.name;
+		const r = await (await request()).json();
+		name = r.name || name;
+		$("file-name").textContent = name;
 		if (r.keys) {
 			const sel = $("key");
 			sel.replaceChildren(...r.keys.map((k) => new Option(k, k)));
 			$("key-wrap").hidden = false;
 			if (!r.keys.length) throw new Error("No table found. Expected a list of objects, or a list of rows with a header row first.");
-			// First key has no table: show this file's key picker, and stop showing the old file's data
-			if (!(await chooseKey(r.keys[0]))) clearData(`Pick a data key for ${file.name}`);
+			// Start on the key the server found a table under (API responses put counts and links beside the list)
+			const key = r.suggested ?? r.keys[0];
+			sel.value = key;
+			// No key holds a table: show this data's key picker, and stop showing the old data
+			if (!(await chooseKey(key))) clearData(`Pick a data key for ${name}`);
 		} else {
 			$("key-wrap").hidden = true;
 			loaded(r);
 		}
 	} catch (e) {
-		toast(e.message);
 		if (table) {
 			$("file-name").textContent = before.name;
 			$("key").replaceChildren(...before.keys);
@@ -70,8 +86,61 @@ async function openFile(file) {
 			$("key-wrap").hidden = before.hidden;
 		}
 		setStatus(table ? statusText() : "");
+		throw e;
 	}
 }
+
+// ---------- load from an API with a pasted cURL command ----------
+// The server makes the request: the browser itself may not call other sites (CORS), and the command often carries cookies or tokens
+const isCurl = (text) => /^\s*curl(\.exe)?\s/i.test(text);
+
+function openCurlDialog(text) {
+	if (groupPage) return;
+	if (text !== undefined) $("curl-text").value = text.trim();
+	$("curl-error").hidden = true;
+	if (!$("curl").open) $("curl").showModal();
+	$("curl-text").focus();
+}
+
+let fetching = false;
+async function fetchCurl() {
+	const command = $("curl-text").value.trim();
+	if (fetching) return;
+	if (!isCurl(command)) {
+		$("curl-error").textContent = "Paste a command that starts with curl.";
+		$("curl-error").hidden = false;
+		return;
+	}
+	fetching = true;
+	$("curl-go").disabled = true;
+	$("curl-go").firstChild.textContent = "Fetching… ";
+	$("curl-error").hidden = true;
+	try {
+		await openSource("Fetching from the API…", () => api("/api/curl", { command }));
+		$("curl").close();
+	} catch (e) {
+		$("curl-error").textContent = e.message;
+		$("curl-error").hidden = false;
+	} finally {
+		fetching = false;
+		$("curl-go").disabled = false;
+		$("curl-go").firstChild.textContent = "Fetch ";
+	}
+}
+
+for (const b of document.querySelectorAll("[data-curl]")) b.addEventListener("click", () => openCurlDialog());
+$("curl-go").addEventListener("click", fetchCurl);
+$("curl-cancel").addEventListener("click", () => $("curl").close());
+$("curl-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fetchCurl(); } });
+// Pasting a cURL command anywhere outside a text box fetches it straight away; the dialog shows progress and any error
+document.addEventListener("paste", (e) => {
+	if (e.target.closest("input, textarea, select, [contenteditable]") || groupPage) return;
+	const text = e.clipboardData.getData("text");
+	if (!isCurl(text)) return;
+	e.preventDefault();
+	openCurlDialog(text);
+	fetchCurl();
+});
 
 function clearData(message) {
 	if (table) { table.destroy(); table = null; }
@@ -98,12 +167,12 @@ async function chooseKey(key) {
 	}
 }
 
-function loaded(r) {
+function loaded(r, start) {
 	allColumns = r.columns;
 	fileTotal = r.total;
-	Object.assign(view, { columns: r.columns.map((c) => c.name), sort: [], filters: [], where: [], search: "", group_by: [], aggregates: [] });
-	savedView = null;
-	$("search").value = "";
+	version = r.version;
+	Object.assign(view, { columns: r.columns.map((c) => c.name), sort: [], filters: [], where: [], search: "", group_by: [], aggregates: [] }, start);
+	$("search").value = view.search;
 	$("drop").hidden = true;
 	$("table").hidden = false;
 	$("columns-panel").hidden = false;
@@ -125,11 +194,13 @@ const emptyGroup = (cell) => {
 };
 const titleText = (cell) => { const s = document.createElement("span"); s.textContent = cell.getValue(); return s; };
 
+// Same output order as build_sql in data.py: group columns, count, totals, then the other shown columns
 function columnDefs() {
 	const grouped = view.group_by.length > 0;
-	const names = grouped
-		? [...view.group_by, countAlias(), ...view.aggregates.map((a) => `${a.fn}_${a.col}`)]
-		: view.columns;
+	const measures = grouped ? [countAlias(), ...view.aggregates.map((a) => `${a.fn}_${a.col}`)] : [];
+	const keys = [...view.group_by, ...measures];
+	const others = grouped ? view.columns.filter((n) => !keys.includes(n)) : [];
+	const names = grouped ? [...keys, ...others] : view.columns;
 	return names.map((name) => ({
 		title: name,
 		field: name,
@@ -137,7 +208,9 @@ function columnDefs() {
 		headerFilter: grouped ? false : "input",
 		headerFilterPlaceholder: "filter…",
 		headerMenu: grouped ? undefined : headerMenu,
-		hozAlign: (grouped && !view.group_by.includes(name)) || isNumeric(name) ? "right" : "left",
+		hozAlign: measures.includes(name) || (!grouped && isNumeric(name)) ? "right" : "left",
+		// Other columns hold a group's distinct values joined; hover shows the whole list when the cell cuts it off
+		tooltip: others.includes(name),
 		// An empty group value gets a visible label, so it can be found and clicked
 		formatter: grouped && view.group_by.includes(name) ? emptyGroup : "plaintext",
 	}));
@@ -146,7 +219,7 @@ function columnDefs() {
 // Same rule as count_alias in data.py
 function countAlias() {
 	let name = "count", i = 0;
-	while (view.group_by.includes(name)) name = `count_${++i}`;
+	while (view.group_by.includes(name) || view.columns.includes(name)) name = `count_${++i}`;
 	return name;
 }
 
@@ -167,7 +240,6 @@ function buildTable() {
 	// The marigold "lens" styling shows while the view is a summary or a drilled-in slice
 	document.body.classList.toggle("is-grouped", view.group_by.length > 0);
 	document.body.classList.toggle("is-drilled", view.where.length > 0);
-	$("back").hidden = !savedView;
 	if (empty) { setStatus(statusText()); return; }
 	const defs = columnDefs();
 	const fields = new Set(defs.map((d) => d.field));
@@ -196,7 +268,7 @@ function buildTable() {
 		view.columns = table.getColumns().map((c) => c.getField());
 		reorderPanel();
 	});
-	table.on("rowClick", (e, row) => { if (view.group_by.length) drill(row.getData()); });
+	table.on("rowClick", (e, row) => { if (view.group_by.length) openGroup(row.getData()); });
 }
 
 async function query(url, config, params) {
@@ -205,7 +277,7 @@ async function query(url, config, params) {
 	if (!view.group_by.length) view.filters = (params.filter || []).map((f) => ({ col: f.field, expr: String(f.value ?? "") }));
 	const size = params.size || 100;
 	try {
-		const r = await (await api("/api/query", { ...view, offset: ((params.page || 1) - 1) * size, limit: size })).json();
+		const r = await (await api("/api/query", { ...stamped(view), offset: ((params.page || 1) - 1) * size, limit: size })).json();
 		lastTotal = r.total;
 		setStatus(statusText());
 		const data = r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
@@ -225,15 +297,16 @@ function setStatus(parts) {
 		return span;
 	}));
 }
+const isNarrowed = () => view.filters.some((f) => f.expr.trim()) || view.search.trim() || view.where.length > 0;
 function statusText() {
-	const narrowed = view.filters.some((f) => f.expr.trim()) || view.search.trim() || view.where.length;
+	const narrowed = isNarrowed();
+	$("clear").hidden = !narrowed;
 	const n = lastTotal.toLocaleString();
 	const from = narrowed ? [[`filtered from ${fileTotal.toLocaleString()} rows`, ""]] : [];
 	if (view.group_by.length) {
 		return [[`${n} ${lastTotal === 1 ? "group" : "groups"}`, "count"], ...from, [`Grouped by ${view.group_by.join(", ")}`, "lens-note"]];
 	}
-	return [[`${n} ${lastTotal === 1 ? "row" : "rows"}`, "count"], ...from, [`${view.columns.length} of ${allColumns.length} columns shown`, ""],
-		...view.where.map((w) => [`${w.col} ${w.op === "empty" ? "is empty" : `is ${w.value}`}`, "lens-note"])];
+	return [[`${n} ${lastTotal === 1 ? "row" : "rows"}`, "count"], ...from, [`${view.columns.length} of ${allColumns.length} columns shown`, ""]];
 }
 
 // ---------- column panel ----------
@@ -280,6 +353,14 @@ $("col-search").addEventListener("input", filterPanel);
 $("col-all").addEventListener("click", () => { view.columns = [...$("col-list").children].map((li) => li.dataset.name); renderPanel(); buildTable(); });
 $("col-none").addEventListener("click", () => { view.columns = []; renderPanel(); buildTable(); });
 
+// ---------- clear ----------
+$("clear").addEventListener("click", () => {
+	clearTimeout(searchTimer);
+	view.filters = [];
+	view.search = $("search").value = "";
+	removeWhere(view.where);  // rebuilds the table with empty header filters
+});
+
 // ---------- search ----------
 let searchTimer;
 $("search").addEventListener("input", () => {
@@ -304,12 +385,13 @@ function renderGroupControls() {
 	$("group-chips").replaceChildren(...view.group_by.map((g) => chip(g, () => {
 		view.group_by = view.group_by.filter((x) => x !== g);
 		if (!view.group_by.length) view.aggregates = [];
-		savedView = null;
 		renderGroupControls();
 		buildTable();
 	})));
 	$("group-add").replaceChildren(new Option("Add column", ""), ...names.filter((n) => !view.group_by.includes(n)).map((n) => new Option(n, n)));
 	$("agg-row").hidden = !view.group_by.length;
+	$("where-row").hidden = !view.where.length;
+	$("where-chips").replaceChildren(...view.where.map((w) => chip(whereText(w), () => removeWhere([w]))));
 	$("agg-chips").replaceChildren(...view.aggregates.map((a) => chip(`${FNS[a.fn]}(${a.col})`, () => {
 		view.aggregates = view.aggregates.filter((x) => x !== a);
 		renderGroupControls();
@@ -337,31 +419,59 @@ $("agg-add").addEventListener("click", () => {
 function addGroup(name) {
 	if (!name || view.group_by.includes(name)) return;
 	view.group_by.push(name);
-	savedView = null;
 	renderGroupControls();
 	buildTable();
 }
 $("group-add").addEventListener("change", (e) => addGroup(e.target.value));
 
-function drill(row) {
-	savedView = structuredClone(view);
+function openGroup(row) {
+	syncPending();
 	// Exact filters, not "=value" text: values with spaces or a leading "=" or ">" must match only themselves
-	const where = view.group_by.map((g) => (row[g] === null || row[g] === "" ? { col: g, op: "empty" } : { col: g, op: "eq", value: row[g] }));
+	// A group column this page is already limited to would only repeat that limit
+	const where = view.group_by.filter((g) => !view.where.some((w) => w.col === g))
+		.map((g) => (row[g] === null || row[g] === "" ? { col: g, op: "empty" } : { col: g, op: "eq", value: row[g] }));
 	// A group column that was hidden is shown, so the rows' reason for being here is visible
 	const columns = [...view.columns, ...view.group_by.filter((g) => !view.columns.includes(g))];
-	Object.assign(view, { where: [...view.where, ...where], columns, group_by: [], aggregates: [], sort: [] });
-	renderPanel();
+	const start = { columns, filters: view.filters, search: view.search, where: [...view.where, ...where], version };
+	// One named tab for every group: a later click, from here or from that tab itself, reuses it
+	window.open(`/#${encodeURIComponent(JSON.stringify(start))}`, "json2csv-group")?.focus();
+}
+
+const whereText = (w) => `${w.col}: ${w.op === "empty" ? "(empty)" : w.value}`;
+let pageName = "";
+function pageLabel() {
+	if (!groupPage) return;
+	const label = view.where.map(whereText).join(", ") || "all rows";
+	$("file-name").textContent = `${pageName} \u2014 ${label}`;
+	$("file-name").title = label;  // the toolbar cuts long labels short
+	document.title = `${label} \u2014 JSON2CSV`;
+	// Keep the URL in step, so reloading shows the same limits rather than the ones the page opened with
+	const start = { columns: view.columns, filters: view.filters, search: view.search, where: view.where, version };
+	history.replaceState(null, "", `#${encodeURIComponent(JSON.stringify(start))}`);
+}
+
+function removeWhere(drop) {
+	view.where = view.where.filter((w) => !drop.includes(w));
 	renderGroupControls();
+	pageLabel();
 	buildTable();
 }
 
-$("back").addEventListener("click", () => {
-	Object.assign(view, savedView);
-	savedView = null;
-	renderPanel();
-	renderGroupControls();
-	buildTable();
-});
+async function openGroupPage() {
+	document.body.classList.add("group-page");
+	try {
+		const start = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+		const r = await (await api("/api/info", {})).json();
+		if (r.version !== start.version) throw new Error("A different file is open now. Open the group again from the main page.");
+		pageName = r.name;
+		delete start.version;
+		loaded(r, start);
+		pageLabel();
+	} catch (e) {
+		clearData("");
+		toast(e.message);
+	}
+}
 
 // Header filters and search reach the view after a 300 ms debounce; catch up before export or stats
 function syncPending() {
@@ -381,7 +491,7 @@ function typeName(t) {
 async function showStats(col) {
 	syncPending();
 	try {
-		const s = await (await api("/api/stats", { col, view })).json();
+		const s = await (await api("/api/stats", { col, view: stamped(view) })).json();
 		$("stats-title").textContent = `${col} (${typeName(s.type)})`;
 		const rows = [["Distinct values", s.distinct], ["Empty", s.empty], ["Smallest", s.min], ["Largest", s.max], ["Most common", "", "section"],
 			...s.top.map(([v, n]) => [v === null ? "(empty)" : String(v), n])];
@@ -404,7 +514,7 @@ async function showStats(col) {
 // ---------- export ----------
 async function exportView(format) {
 	syncPending();
-	const res = await api("/api/export", { view, format });
+	const res = await api("/api/export", { view: stamped(view), format });
 	const cd = res.headers.get("Content-Disposition") || "";
 	const m = cd.match(/filename\*=UTF-8''([^;]+)/);
 	return { blob: await res.blob(), name: m ? decodeURIComponent(m[1]) : `data.${format}` };
@@ -449,3 +559,8 @@ document.addEventListener("drop", (e) => {
 	document.body.classList.remove("dragging");
 	if (e.dataTransfer.files.length) { e.preventDefault(); openFile(e.dataTransfer.files[0]); }
 });
+if (groupPage) {
+	openGroupPage();
+	// Reusing the tab only changes the hash, which doesn't reload the page by itself
+	window.addEventListener("hashchange", () => location.reload());
+}

@@ -1,11 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import copy_metadata
 
 
 a = Analysis(
     ['main_lite.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    # static/ is the web explorer page; duckdb reads its own version from package metadata at import
+    datas=[('static', 'static')] + copy_metadata('duckdb'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -22,13 +24,14 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='main_lite',
+    name='JSON2CSV',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
+    # No terminal: server activity goes to the log window inside the app
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,

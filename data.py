@@ -23,6 +23,7 @@ class Dataset:
 		self.name = ''
 		self.columns = []
 		self.row_col = ROW_COL
+		self.version = 0  # bumped per load, so a group page opened on an older file can tell
 		self._pending = None  # (parsed dict root, file stem) until a key is chosen
 
 	def open_bytes(self, raw, name):
@@ -34,7 +35,9 @@ class Dataset:
 		stem = os.path.splitext(os.path.basename(name))[0]
 		if json_type == 'dict':
 			self._pending = (data, stem)
-			return {"keys": list(data.keys())}
+			# API responses wrap the list beside counts and links ({"meta": ..., "data": [...]}): start on the first key holding a table
+			tables = [k for k, v in data.items() if get_table_data(v, 'list')[0]]
+			return {"keys": list(data.keys()), "suggested": tables[0] if tables else None}
 		if json_type != 'list':
 			raise DataError(INVALID)
 		result = self._load(*get_table_data(data, 'list'), stem)
@@ -88,14 +91,21 @@ class Dataset:
 					raise
 				self.columns = [{"name": r[0], "type": r[1]} for r in self.con.execute("DESCRIBE t").fetchall() if r[0] != row_col]
 				self.row_col = row_col
+				self.version += 1
 				total = self.con.execute("SELECT COUNT(*) FROM t").fetchone()[0]
 				self.name = stem
 		finally:
 			os.remove(tmp)
-		return {"columns": self.columns, "total": total}
+		return {"columns": self.columns, "total": total, "version": self.version}
+
+	def info(self):
+		# What a group page needs to show the dataset the main page already loaded
+		columns, row_col = self._snapshot()
+		total = self.con.cursor().execute("SELECT COUNT(*) FROM t").fetchone()[0]
+		return {"columns": columns, "total": total, "version": self.version, "name": self.name}
 
 	def query(self, view):
-		columns, row_col = self._snapshot()
+		columns, row_col = self._snapshot(view)
 		sql, params = build_sql(view, columns, row_col)
 		try:
 			limit = min(int(view.get("limit") or 100), 1000)
@@ -108,7 +118,7 @@ class Dataset:
 		return {"columns": [d[0] for d in res.description], "rows": [[jsonable(v) for v in r] for r in res.fetchall()], "total": total}
 
 	def stats(self, col, view):
-		columns, row_col = self._snapshot()
+		columns, row_col = self._snapshot(view)
 		if not isinstance(col, str):
 			raise DataError(f"Unknown column: {col}")
 		shown = names(view, "columns") or [c["name"] for c in columns]
@@ -126,7 +136,7 @@ class Dataset:
 			"top": [[jsonable(v), n] for v, n in top]}
 
 	def export(self, view, fmt, path):
-		columns, row_col = self._snapshot()
+		columns, row_col = self._snapshot(view)
 		sql, params = build_sql(view, columns, row_col)  # offset/limit are never part of build_sql
 		cur = self.con.cursor()
 		if fmt == "xlsx":
@@ -148,10 +158,12 @@ class Dataset:
 		else:
 			save_to_excel(path, headers, batches())
 
-	def _snapshot(self):
+	def _snapshot(self, view=None):
 		with self.lock:
 			if not self.columns:
 				raise DataError("Open a JSON file first.")
+			if view and view.get("version") not in (None, self.version):
+				raise DataError("A different file is open now. Open the group again from the main page.")
 			return list(self.columns), self.row_col
 
 def kind(v):
@@ -241,10 +253,10 @@ def like(text):
 	# "contains" pattern with % and _ matched literally
 	return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-def count_alias(group_by):
-	# "count", unless a group column already has that name (static/app.js mirrors this rule)
+def count_alias(taken):
+	# "count", unless a group or shown column already has that name (static/app.js mirrors this rule)
 	name, i = "count", 0
-	while name in group_by:
+	while name in taken:
 		i += 1
 		name = f"count_{i}"
 	return name
@@ -304,7 +316,7 @@ def build_sql(view, columns, row_col=None):
 	aggregates = items(view, "aggregates")
 	if group_by:
 		groups = [col(g) for g in group_by]
-		count_name = count_alias(group_by)
+		count_name = count_alias(group_by + shown)
 		select, outputs = list(groups) + [f"COUNT(*) AS {quote(count_name)}"], list(group_by) + [count_name]
 		for a in aggregates:
 			fn, name = a.get("fn"), a.get("col")
@@ -316,6 +328,11 @@ def build_sql(view, columns, row_col=None):
 			alias = f"{fn}_{name}"
 			select.append(f"{AGGREGATES[fn].format(c)} AS {quote(alias)}")
 			outputs.append(alias)
+		# The other shown columns stay: each group's distinct values, sorted and joined (empty values left out)
+		for name in shown:
+			if name not in outputs:
+				select.append(f"array_to_string(list_sort(list_distinct(list({col(name)}))), ', ') AS {quote(name)}")
+				outputs.append(name)
 	else:
 		select, outputs = shown_sql, list(types)  # may sort by a hidden column
 

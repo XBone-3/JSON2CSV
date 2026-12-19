@@ -22,7 +22,7 @@ assert ds.columns[0]["type"] in ("BIGINT", "INTEGER"), ds.columns  # numbers sta
 
 # Dict root: keys first; a key holding no table errors but another key still works
 ds, r = load({"meta": 5, "items": items})
-assert r == {"keys": ["meta", "items"]}
+assert r == {"keys": ["meta", "items"], "suggested": "items"}  # meta holds no table
 try:
 	ds.choose_key("meta")
 	assert False
@@ -77,11 +77,15 @@ assert q({"search": "par", "columns": ["name", "city"]})["total"] == 1
 r = q({"columns": ["name"], "sort": [{"col": "amt", "dir": "desc"}]})
 assert r["columns"] == ["name"] and r["rows"] == [["Bob"], ["Cy"], ["Ann"]], r
 assert q({"columns": ['a"b'], "sort": [{"col": 'a"b', "dir": "desc"}]})["rows"][0] == [3]
-g = q({"group_by": ["city"], "aggregates": [{"col": "amt", "fn": "sum"}],
+g = q({"group_by": ["city"], "columns": ["city"], "aggregates": [{"col": "amt", "fn": "sum"}],
        "sort": [{"col": "sum_amt", "dir": "desc"}]})
 assert g["columns"] == ["city", "count", "sum_amt"]
 assert g["rows"] == [["Paris", 1, 200], ["London", 2, 40]] and g["total"] == 2, g
 assert q({"group_by": ["city"], "aggregates": [{"col": "name", "fn": "count_distinct"}]})["total"] == 2
+# Grouping keeps the other shown columns: each group's distinct values, sorted, empties left out
+g = q({"group_by": ["city"], "columns": ["name", "city", "amt", "x.y"], "sort": [{"col": "name", "dir": "desc"}]})
+assert g["columns"] == ["city", "count", "name", "amt", "x.y"], g
+assert g["rows"] == [["Paris", 1, "Bob", "200", "q"], ["London", 2, "Ann, Cy", "10, 30", "p"]], g
 assert q({"limit": 1, "offset": 1, "sort": [{"col": "name", "dir": "asc"}]})["rows"][0][0] == "Bob"
 for bad in [{"columns": ["nope"]}, {"filters": [{"col": "amt", "expr": ">abc"}]},
             {"group_by": ["city"], "aggregates": [{"col": "name", "fn": "sum"}]},
@@ -119,9 +123,9 @@ with open(p, encoding="utf-8", newline="") as f:
 full = dict(view, offset=0, limit=1000)
 assert got == [["name", "amt"]] + [[str(v) for v in r] for r in ds.query(full)["rows"]], got  # offset/limit ignored
 assert len(got) == 3
-ds.export({"group_by": ["city"]}, "csv", p)
+ds.export({"group_by": ["city"], "columns": ["city", "name"]}, "csv", p)
 with open(p, encoding="utf-8", newline="") as f:
-	assert next(csv.reader(f)) == ["city", "count"]
+	assert list(csv.reader(f)) == [["city", "count", "name"], ["London", "2", "Ann, Cy"], ["Paris", "1", "Bob"]]
 os.remove(p)
 n = Dataset()
 n.open_bytes(json.dumps([{"j": {"k": 1}}]).encode(), 'n.json')
@@ -172,8 +176,24 @@ assert json.loads(json.dumps(ds.query({})["rows"], allow_nan=False)) == [["nan"]
 ds, r = load([{"count": 1}, {"count": 1}, {"count": 2}])
 g = ds.query({"group_by": ["count"], "sort": [{"col": "count", "dir": "asc"}]})
 assert g["columns"] == ["count", "count_1"] and g["rows"] == [[1, 2], [2, 1]], g
+ds2, _ = load([{"count": 1, "g": "a"}])
+assert ds2.query({"group_by": ["g"], "columns": ["g", "count"]})["columns"] == ["g", "count_1", "count"]
 # Stats after a drilldown use the drilldown filter too
 assert ds.stats("count", {"where": [{"col": "count", "op": "eq", "value": 2}]})["distinct"] == 1
+
+# A group page sends the version it was opened on; after another file loads it must not show that file's rows
+ds, r = load([{"a": 1}])
+v = r["version"]
+assert ds.info() == {"columns": r["columns"], "total": 1, "version": v, "name": "f"}
+assert ds.query({"version": v})["total"] == 1
+ds.open_bytes(b'[{"a": 2}]', 'g.json')
+for call in (lambda: ds.query({"version": v}), lambda: ds.stats("a", {"version": v}), lambda: ds.export({"version": v}, "csv", p)):
+	try:
+		call()
+		assert False
+	except DataError as e:
+		assert str(e).startswith("A different file is open now"), e
+assert ds.query({})["total"] == 1  # the main page sends no version
 
 # A failed file leaves the previous file's key list usable
 ds, r = load({"a": [{"x": 1}], "b": [{"y": 2}]})

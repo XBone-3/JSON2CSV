@@ -13,6 +13,7 @@
 <header id="toolbar">
 	<span class="brand" aria-label="JSON2CSV"><span class="brand-brace" aria-hidden="true">{ }</span>JSON2CSV</span>
 	<label class="button">Open file…<input id="file" type="file" accept=".json,application/json" hidden></label>
+	<button data-curl title="Fetch JSON from an API with a cURL command">Paste cURL…</button>
 	<span id="file-name"></span>
 	<label id="key-wrap" class="key-pick" hidden>Data key <select id="key"></select></label>
 	<span class="spacer"></span>
@@ -45,8 +46,12 @@
 					<span>Ctrl+click headers to sort by several columns.</span>
 				</span>
 			</span>
+			<button id="clear" class="quiet" hidden>Clear filters</button>
 		</div>
 		<div class="lens" id="lens">
+			<div class="group-row" id="where-row" hidden>
+				<span class="lens-label">Only</span><span id="where-chips"></span>
+			</div>
 			<div class="group-row">
 				<span class="lens-label">Group by</span><span id="group-chips"></span>
 				<select id="group-add" aria-label="Add a group column"><option value="">Add column</option></select>
@@ -57,14 +62,17 @@
 				<select id="agg-fn" aria-label="How to total it"></select>
 				<button id="agg-add" class="quiet">Add total</button>
 			</div>
-			<button id="back" hidden>← Back to groups</button>
 		</div>
 	</div>
 	<div id="drop" class="drop">
 		<div class="drop-brace" aria-hidden="true">{ }</div>
 		<p class="drop-title">Drop a JSON file here</p>
 		<p class="hint">A list of objects, a list of rows with a header row first, or either one under a key.</p>
-		<label class="button primary">Open file…<input type="file" accept=".json,application/json" hidden data-open></label>
+		<div class="drop-actions">
+			<label class="button primary">Open file…<input type="file" accept=".json,application/json" hidden data-open></label>
+			<button data-curl>Paste cURL…</button>
+		</div>
+		<p class="hint">Or paste a cURL command anywhere on this page to load an API's response.</p>
 	</div>
 	<div id="table" hidden></div>
 	<p id="no-cols" class="empty-note" hidden>Every column is hidden. Tick one in the Columns list to see rows.</p>
@@ -72,6 +80,18 @@
 
 <footer id="status" aria-live="polite"></footer>
 <div id="toast" role="alert" hidden></div>
+<dialog id="curl" aria-labelledby="curl-title">
+	<h3 id="curl-title">Load JSON from an API</h3>
+	<p class="hint">In your browser's developer tools, open <strong>Network</strong>, right-click the request and choose <strong>Copy &rarr; Copy as cURL</strong>. Either the bash or the cmd version works.</p>
+	<textarea id="curl-text" rows="8" spellcheck="false" autocomplete="off" aria-label="cURL command"
+		placeholder="curl 'https://api.example.com/items' -H 'Authorization: Bearer &hellip;'"></textarea>
+	<p class="hint">JSON2CSV sends the request from this computer, so APIs that block other websites still work. The command, including any tokens, is only kept in this page.</p>
+	<p id="curl-error" role="alert" hidden></p>
+	<div class="dialog-actions">
+		<button id="curl-cancel" class="quiet">Cancel</button>
+		<button id="curl-go" class="button primary">Fetch <kbd>Ctrl+Enter</kbd></button>
+	</div>
+</dialog>
 <dialog id="stats"><h3 id="stats-title"></h3><table id="stats-body"></table><form method="dialog"><button class="quiet">Close</button></form></dialog>
 
 <script src="/static/vendor/tabulator.min.js"></script>

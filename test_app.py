@@ -3,10 +3,11 @@ import threading
 import urllib.error
 import urllib.request
 
-from app import make_server
+from main_lite import make_server
 from data import Dataset
 
-srv = make_server(Dataset())
+logged = []
+srv = make_server(Dataset(), log=logged.append)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 
@@ -26,11 +27,13 @@ s, _, b = post("/api/query", {})
 assert s == 400 and json.loads(b)["error"] == "Open a JSON file first."
 # Dates, decimals and booleans must serialize
 s, _, b = post("/api/file", b'{"k": [{"d": "2024-01-01", "v": 1.5, "ok": true}]}', {"X-Filename": "my%20data.json"})
-assert s == 200 and json.loads(b) == {"keys": ["k"]}, b
+assert s == 200 and json.loads(b) == {"keys": ["k"], "suggested": "k"}, b
 s, _, b = post("/api/table", {"key": "k"})
 assert s == 200 and json.loads(b)["total"] == 1
 s, _, b = post("/api/query", {})
 assert s == 200 and json.loads(b)["rows"][0][0] == "2024-01-01", b
+s, _, b = post("/api/info", {})
+assert s == 200 and json.loads(b)["name"] == "my data" and json.loads(b)["total"] == 1, b
 s, _, b = post("/api/stats", {"col": "v", "view": {}})
 assert s == 200 and json.loads(b)["max"] == 1.5
 s, _, b = post("/api/query", {"columns": ["nope"]})
@@ -63,5 +66,7 @@ for path in ("/static/../app.py", "/static/..%2Fapp.py", "/static/%2e%2e/app.py"
 		assert False, path
 	except urllib.error.HTTPError as e:
 		assert e.code == 404, (path, e.code)
+# Requests reach the GUI's log window
+assert any('/api/query' in line for line in logged), logged
 srv.shutdown()
 print("ok")
