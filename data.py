@@ -12,6 +12,7 @@ INVALID = "Unsupported or invalid JSON structure."
 NO_TABLE = "No table found. Expected a list of objects, or a list of rows with a header row first."
 
 EXCEL_MAX_ROWS = 1048575  # Excel's sheet limit minus the header row
+MAX_LISTED = 20  # distinct values a grouped cell lists before "… (+N more)"; keeps cells under Excel's 32,767-character limit
 
 class DataError(Exception):
 	"""A problem to show the user as-is."""
@@ -316,7 +317,9 @@ def build_sql(view, columns, row_col=None):
 	aggregates = items(view, "aggregates")
 	if group_by:
 		groups = [col(g) for g in group_by]
-		count_name = count_alias(group_by + shown)
+		# Unlike the plain table, no columns here means none beside the groups, so the export matches the screen
+		extra = names(view, "columns")
+		count_name = count_alias(group_by + extra)
 		select, outputs = list(groups) + [f"COUNT(*) AS {quote(count_name)}"], list(group_by) + [count_name]
 		for a in aggregates:
 			fn, name = a.get("fn"), a.get("col")
@@ -328,10 +331,15 @@ def build_sql(view, columns, row_col=None):
 			alias = f"{fn}_{name}"
 			select.append(f"{AGGREGATES[fn].format(c)} AS {quote(alias)}")
 			outputs.append(alias)
-		# The other shown columns stay: each group's distinct values, sorted and joined (empty values left out)
-		for name in shown:
+		# The other shown columns stay: each group's distinct values, sorted and joined (empty values left out).
+		# Capped: a column with a value per row would otherwise put every row of the group into one cell.
+		for name in extra:
 			if name not in outputs:
-				select.append(f"array_to_string(list_sort(list_distinct(list({col(name)}))), ', ') AS {quote(name)}")
+				c = col(name)
+				values = f"list_sort(list(DISTINCT {c}) FILTER (WHERE {c} IS NOT NULL))"
+				select.append(f"CASE WHEN len({values}) > {MAX_LISTED} "
+					f"THEN array_to_string(list_slice({values}, 1, {MAX_LISTED}), ', ') || ', … (+' || (len({values}) - {MAX_LISTED}) || ' more)' "
+					f"ELSE array_to_string({values}, ', ') END AS {quote(name)}")
 				outputs.append(name)
 	else:
 		select, outputs = shown_sql, list(types)  # may sort by a hidden column

@@ -195,6 +195,18 @@ for call in (lambda: ds.query({"version": v}), lambda: ds.stats("a", {"version":
 		assert str(e).startswith("A different file is open now"), e
 assert ds.query({})["total"] == 1  # the main page sends no version
 
+# Grouped cells list at most 20 distinct values, so a per-row column can't fill a cell with the whole group
+ds, _ = load([{"g": "a", "n": i} for i in range(25, 0, -1)] + [{"g": "a", "n": None}, {"g": "b", "n": None}])
+g = ds.query({"group_by": ["g"], "columns": ["g", "n"]})
+assert g["rows"][0] == ["a", 26, ", ".join(str(i) for i in range(1, 21)) + ", … (+5 more)"], g["rows"][0]
+assert g["rows"][1][2] in (None, ""), g["rows"][1]  # only empty values: nothing to list
+# Hiding every column, then grouping, shows and exports only the groups and the count
+assert ds.query({"group_by": ["g"], "columns": []})["columns"] == ["g", "count"]
+ds.export({"group_by": ["g"], "columns": []}, "csv", p)
+with open(p, encoding="utf-8", newline="") as f:
+	assert next(csv.reader(f)) == ["g", "count"]
+os.remove(p)
+
 # A failed file leaves the previous file's key list usable
 ds, r = load({"a": [{"x": 1}], "b": [{"y": 2}]})
 ds.choose_key("a")
