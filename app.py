@@ -32,12 +32,29 @@ def make_server(ds, port=0):
 		def send_json(self, status, obj):
 			self.send(status, json.dumps(obj, default=str).encode())
 
+		def foreign(self):
+			# Only pages served by this server may use it: a Host check stops DNS rebinding,
+			# an Origin check stops other sites posting to 127.0.0.1
+			port = self.server.server_address[1]
+			hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+			origin = self.headers.get("Origin")
+			if self.headers.get("Host") not in hosts or (origin and origin not in {f"http://{h}" for h in hosts}):
+				self.send(403, b"Forbidden", "text/plain")
+				return True
+			return False
+
 		def do_GET(self):
+			if self.foreign():
+				return
 			path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
 			if path == "/":
 				path = "/static/index.html"
 			root = os.path.realpath(static_dir())
-			full = os.path.realpath(os.path.join(root, path[len("/static/"):])) if path.startswith("/static/") else ""
+			rel = path[len("/static/"):] if path.startswith("/static/") else ""
+			# Reject drive letters and absolute or UNC paths before touching the filesystem (realpath on \\host would reach out over SMB)
+			if not rel or ":" in rel or "\\" in rel or rel.startswith("/"):
+				return self.send(404, b"Not found", "text/plain")
+			full = os.path.realpath(os.path.join(root, rel))
 			# realpath + prefix check blocks ../ escapes, encoded or not
 			if not full.startswith(root + os.sep) or not os.path.isfile(full):
 				return self.send(404, b"Not found", "text/plain")
@@ -46,6 +63,8 @@ def make_server(ds, port=0):
 			self.send(200, body, TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
 
 		def do_POST(self):
+			if self.foreign():
+				return
 			try:
 				raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
 				path = urllib.parse.urlsplit(self.path).path

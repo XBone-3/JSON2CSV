@@ -22,6 +22,7 @@ class Dataset:
 		self.lock = threading.Lock()
 		self.name = ''
 		self.columns = []
+		self.row_col = ROW_COL
 		self._pending = None  # (parsed dict root, file stem) until a key is chosen
 
 	def open_bytes(self, raw, name):
@@ -54,17 +55,39 @@ class Dataset:
 		width = max([len(headers)] + [len(r) for r in rows])
 		headers = list(headers) + [f"column{i + 1}" for i in range(len(headers), width)]
 		rows = [r + [None] * (width - len(r)) for r in rows]
-		# One path for every JSON shape: write today's CSV, let DuckDB sniff types over the whole file
+		# One path for every JSON shape: write today's CSV, typed from the JSON values (not sniffed from text)
+		kinds = [set() for _ in headers]
+		def typed_rows():
+			for row in rows:
+				for i, v in enumerate(row):
+					if v is not None:
+						kinds[i].add(kind(v))
+				yield [cell(v) for v in row]
 		fd, tmp = tempfile.mkstemp(suffix='.csv')
 		try:
 			with os.fdopen(fd, 'w', newline='', encoding='utf-8') as f:
-				write_csv(f, headers, ([cell(v) for v in row] for row in rows))
+				write_csv(f, headers, typed_rows())
+			types = "[" + ", ".join(f"'{column_type(k)}'" for k in kinds) + "]"  # fixed type names only
+			# Hidden file-order column for a stable tiebreak; DuckDB's rowid is shadowed by a user column named rowid
+			row_col = ROW_COL
+			while row_col in headers:
+				row_col += "_"
 			with self.lock:
 				# Build under a new name and swap only on success, so a failed load keeps the old table
-				self.con.execute("CREATE OR REPLACE TABLE t_new AS SELECT * FROM read_csv(?, header=true, sample_size=-1)", [tmp])
-				self.con.execute("DROP TABLE IF EXISTS t")
-				self.con.execute("ALTER TABLE t_new RENAME TO t")
-				self.columns = [{"name": r[0], "type": r[1]} for r in self.con.execute("DESCRIBE t").fetchall()]
+				self.con.execute(f"CREATE OR REPLACE TABLE t_new AS SELECT row_number() OVER () AS {quote(row_col)}, * "
+					"FROM read_csv(?, header=true, sample_size=1, "
+					f"delim=',', quote='\"', escape='\"', types={types})", [tmp])
+				# One transaction, so a query running at the same time sees the old table or the new one, never neither
+				self.con.execute("BEGIN")
+				try:
+					self.con.execute("DROP TABLE IF EXISTS t")
+					self.con.execute("ALTER TABLE t_new RENAME TO t")
+					self.con.execute("COMMIT")
+				except Exception:
+					self.con.execute("ROLLBACK")
+					raise
+				self.columns = [{"name": r[0], "type": r[1]} for r in self.con.execute("DESCRIBE t").fetchall() if r[0] != row_col]
+				self.row_col = row_col
 				total = self.con.execute("SELECT COUNT(*) FROM t").fetchone()[0]
 				self.name = stem
 		finally:
@@ -72,21 +95,26 @@ class Dataset:
 		return {"columns": self.columns, "total": total}
 
 	def query(self, view):
-		columns = self._snapshot()
-		sql, params = build_sql(view, columns)
-		limit = min(int(view.get("limit") or 100), 1000)
-		offset = max(int(view.get("offset") or 0), 0)
+		columns, row_col = self._snapshot()
+		sql, params = build_sql(view, columns, row_col)
+		try:
+			limit = min(int(view.get("limit") or 100), 1000)
+			offset = max(int(view.get("offset") or 0), 0)
+		except (TypeError, ValueError):
+			raise DataError("limit and offset must be numbers")
 		cur = self.con.cursor()
 		total = cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
 		res = cur.execute(f"{sql} LIMIT ? OFFSET ?", params + [limit, offset])
 		return {"columns": [d[0] for d in res.description], "rows": [[jsonable(v) for v in r] for r in res.fetchall()], "total": total}
 
 	def stats(self, col, view):
-		columns = self._snapshot()
-		shown = view.get("columns") or [c["name"] for c in columns]
+		columns, row_col = self._snapshot()
+		if not isinstance(col, str):
+			raise DataError(f"Unknown column: {col}")
+		shown = names(view, "columns") or [c["name"] for c in columns]
 		# Same filters and search as the table, without grouping, sorting or paging
 		sql, params = build_sql({"columns": shown + ([col] if col not in shown else []),
-			"filters": view.get("filters"), "where": view.get("where"), "search": view.get("search")}, columns)
+			"filters": view.get("filters"), "where": view.get("where"), "search": view.get("search")}, columns, row_col)
 		c = quote(col)
 		cur = self.con.cursor()
 		distinct, empty, lo, hi = cur.execute(
@@ -98,8 +126,8 @@ class Dataset:
 			"top": [[jsonable(v), n] for v, n in top]}
 
 	def export(self, view, fmt, path):
-		columns = self._snapshot()
-		sql, params = build_sql(view, columns)  # offset/limit are never part of build_sql
+		columns, row_col = self._snapshot()
+		sql, params = build_sql(view, columns, row_col)  # offset/limit are never part of build_sql
 		cur = self.con.cursor()
 		if fmt == "xlsx":
 			if cur.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0] > EXCEL_MAX_ROWS:
@@ -124,7 +152,28 @@ class Dataset:
 		with self.lock:
 			if not self.columns:
 				raise DataError("Open a JSON file first.")
-			return list(self.columns)
+			return list(self.columns), self.row_col
+
+def kind(v):
+	if isinstance(v, bool):
+		return "bool"
+	if isinstance(v, int):
+		return "int" if -2 ** 63 <= v < 2 ** 63 else "huge" if -2 ** 127 <= v < 2 ** 127 else "text"
+	if isinstance(v, float):
+		return "float"
+	return "text"  # strings, and nested values written as JSON text
+
+def column_type(kinds):
+	# Text stays text even when it looks numeric ("2.50", "00123", "true"), so values export as written
+	if not kinds or "text" in kinds:
+		return "VARCHAR"
+	if kinds == {"bool"}:
+		return "BOOLEAN"
+	if "bool" in kinds:
+		return "VARCHAR"
+	if "float" in kinds:
+		return "DOUBLE"
+	return "HUGEINT" if "huge" in kinds else "BIGINT"
 
 def jsonable(v):
 	# Browsers round integers past Number.MAX_SAFE_INTEGER, and NaN/Infinity are not valid JSON: send those as text
@@ -133,6 +182,8 @@ def jsonable(v):
 	if isinstance(v, float) and not math.isfinite(v):
 		return str(v)
 	return v
+
+ROW_COL = "__row"
 
 INTEGER = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER",
 	"UBIGINT", "UHUGEINT")
@@ -173,6 +224,23 @@ def parse_filter(expr):
 			return op, expr[len(prefix):].strip()
 	return "contains", expr
 
+def items(view, key):
+	# The view comes from the browser: check its shape so bad input is a 400, not a crash
+	value = view.get(key) or []
+	if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+		raise DataError(f"{key} must be a list of objects")
+	return value
+
+def names(view, key):
+	value = view.get(key) or []
+	if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+		raise DataError(f"{key} must be a list of column names")
+	return value
+
+def like(text):
+	# "contains" pattern with % and _ matched literally
+	return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
 def count_alias(group_by):
 	# "count", unless a group column already has that name (static/app.js mirrors this rule)
 	name, i = "count", 0
@@ -181,16 +249,16 @@ def count_alias(group_by):
 		name = f"count_{i}"
 	return name
 
-def build_sql(view, columns):
+def build_sql(view, columns, row_col=None):
 	"""The only place SQL is built: names are checked against the table, values are bound with ?."""
 	types = {c["name"]: c["type"] for c in columns}
 	def col(name):
-		if name not in types:
+		if not isinstance(name, str) or name not in types:
 			raise DataError(f"Unknown column: {name}")
 		return quote(name)
 
 	where, params = [], []
-	for f in view.get("filters") or []:
+	for f in items(view, "filters"):
 		c = col(f.get("col"))
 		expr = str(f.get("expr") or "")
 		if not expr.strip():
@@ -198,8 +266,8 @@ def build_sql(view, columns):
 		op, value = parse_filter(expr)
 		text = f"CAST({c} AS VARCHAR)"
 		if op == "contains":
-			where.append(f"{text} ILIKE ?")
-			params.append(f"%{value}%")
+			where.append(f"{text} ILIKE ? ESCAPE '\\'")
+			params.append(like(value))
 		elif op in ("empty", "not_empty"):
 			cond = f"({c} IS NULL OR {text} = '')"
 			where.append(cond if op == "empty" else f"NOT {cond}")
@@ -211,7 +279,7 @@ def build_sql(view, columns):
 			params.append(value)
 
 	# Exact filters from a drilldown: values never go through the typed filter syntax
-	for w in view.get("where") or []:
+	for w in items(view, "where"):
 		c = col(w.get("col"))
 		op, value = w.get("op"), w.get("value")
 		if op == "empty" or (op == "eq" and value is None):
@@ -225,19 +293,20 @@ def build_sql(view, columns):
 			where.append(f"CAST({c} AS VARCHAR) = ?")
 			params.append(str(value).lower() if isinstance(value, bool) else str(value))
 
-	shown = view.get("columns") or list(types)
+	shown = names(view, "columns") or list(types)
 	shown_sql = [col(n) for n in shown]
 	search = str(view.get("search") or "").strip()
 	if search:
-		where.append("(" + " OR ".join(f"CAST({c} AS VARCHAR) ILIKE ?" for c in shown_sql) + ")")
-		params += [f"%{search}%"] * len(shown_sql)
+		where.append("(" + " OR ".join(f"CAST({c} AS VARCHAR) ILIKE ? ESCAPE '\\'" for c in shown_sql) + ")")
+		params += [like(search)] * len(shown_sql)
 
-	group_by = view.get("group_by") or []
+	group_by = names(view, "group_by")
+	aggregates = items(view, "aggregates")
 	if group_by:
 		groups = [col(g) for g in group_by]
 		count_name = count_alias(group_by)
 		select, outputs = list(groups) + [f"COUNT(*) AS {quote(count_name)}"], list(group_by) + [count_name]
-		for a in view.get("aggregates") or []:
+		for a in aggregates:
 			fn, name = a.get("fn"), a.get("col")
 			c = col(name)
 			if fn not in AGGREGATES:
@@ -256,13 +325,13 @@ def build_sql(view, columns):
 	if group_by:
 		sql += " GROUP BY " + ", ".join(groups)
 	order = []
-	for s in view.get("sort") or []:
+	for s in items(view, "sort"):
 		if s.get("col") not in outputs:
 			raise DataError(f"Unknown column: {s.get('col')}")
 		if s.get("dir") not in ("asc", "desc"):
 			raise DataError(f"Unknown sort direction: {s.get('dir')}")
 		order.append(f"{quote(s['col'])} {s['dir'].upper()}")
-	# Tiebreak so LIMIT/OFFSET pages never overlap: group keys, or file order (rowid)
-	order += groups if group_by else ["rowid"]
+	# Tiebreak so LIMIT/OFFSET pages never overlap: group keys, or file order
+	order += groups if group_by else [quote(row_col or ROW_COL)]
 	sql += " ORDER BY " + ", ".join(order)
 	return sql, params

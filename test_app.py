@@ -50,6 +50,13 @@ s, _, b = post("/api/file", b'[{"f": NaN}, {"f": 2}]')
 assert s == 200
 s, _, b = post("/api/query", {})
 assert s == 200 and json.loads(b, parse_constant=lambda c: 1 / 0)["rows"] == [["nan"], [2.0]], b
+# Only this app's own pages may talk to the server (DNS rebinding, cross-site POSTs)
+s, _, b = post("/api/query", {}, {"Host": "evil.example:80"})
+assert s == 403, s
+s, _, b = post("/api/file", b"[]", {"Origin": "http://evil.example"})
+assert s == 403, s
+s, _, b = post("/api/query", {}, {"Origin": base})
+assert s == 200, s
 for path in ("/static/../app.py", "/static/..%2Fapp.py", "/static/%2e%2e/app.py", "/nope"):
 	try:
 		urllib.request.urlopen(base + path)

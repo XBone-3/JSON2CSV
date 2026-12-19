@@ -1,5 +1,6 @@
 import json
 
+import data as D
 from data import Dataset, DataError
 
 def load(obj, key=None):
@@ -10,7 +11,7 @@ def load(obj, key=None):
 	return ds, r
 
 def rows(ds):
-	return ds.con.execute('SELECT * FROM t').fetchall()
+	return ds.con.execute('SELECT ' + ', '.join(D.quote(c["name"]) for c in ds.columns) + ' FROM t').fetchall()
 
 # --- Loader: same rules as main_lite (first-seen columns, missing keys empty, nested as JSON text)
 items = [{"a": 1, "b": "x"}, {"b": "y", "a": 4}, {"a": 5, "c": {"k": [1]}}]
@@ -156,7 +157,7 @@ for bad in ({"where": [{"col": "v", "op": "gt", "value": "1"}]}, {"where": [{"co
 	except DataError:
 		pass
 # Big integers: exact filtering, and sent as text so the browser can't round them
-big = [{"id": 9007199254740993}, {"id": 9007199254740992}, {"id": "12345678901234567890123"}]
+big = [{"id": 9007199254740993}, {"id": 9007199254740992}, {"id": 12345678901234567890123}]
 ds, r = load(big)
 assert ds.query({"filters": [{"col": "id", "expr": "=9007199254740993"}]})["total"] == 1
 got = ds.query({"sort": [{"col": "id", "dir": "asc"}]})["rows"]
@@ -183,5 +184,58 @@ try:
 except DataError:
 	pass
 assert [c["name"] for c in ds.choose_key("b")["columns"]] == ["y"]
+
+# --- deferred minors
+# Types come from the JSON itself: text that looks numeric stays text, exactly as written
+ds, r = load([{"p": "2.50", "b": "true", "z": "00123", "d": "2024-01-01", "n": 1, "f": 1, "t": True, "h": 2 ** 70, "x": 2 ** 130},
+              {"p": "1.0", "b": "false", "z": "7", "d": None, "n": 2, "f": 2.5, "t": False, "h": 1, "x": 1}])
+types = {c["name"]: c["type"] for c in r["columns"]}
+assert types == {"p": "VARCHAR", "b": "VARCHAR", "z": "VARCHAR", "d": "VARCHAR", "n": "BIGINT", "f": "DOUBLE",
+                 "t": "BOOLEAN", "h": "HUGEINT", "x": "VARCHAR"}, types
+assert rows(ds)[0][:3] == ("2.50", "true", "00123"), rows(ds)
+assert ds.query({"filters": [{"col": "f", "expr": ">2"}]})["total"] == 1
+# A user column named rowid (or the hidden row column's name) must not break paging order
+ds, r = load([{"rowid": 1, "v": i} for i in range(50)])
+assert [c["name"] for c in r["columns"]] == ["rowid", "v"]
+pages = ds.query({"limit": 25})["rows"] + ds.query({"limit": 25, "offset": 25})["rows"]
+assert [p[1] for p in pages] == list(range(50)), pages
+ds, r = load([{"__row": 9, "v": 1}])
+assert [c["name"] for c in r["columns"]] == ["__row", "v"] and ds.query({})["rows"] == [[9, 1]]
+# % and _ are matched literally in filters and search
+ds, r = load([{"s": "50%"}, {"s": "500"}, {"s": "a_b"}, {"s": "axb"}, {"s": "c\\d"}])
+assert ds.query({"filters": [{"col": "s", "expr": "50%"}]})["total"] == 1
+assert ds.query({"filters": [{"col": "s", "expr": "a_b"}]})["total"] == 1
+assert ds.query({"search": "a_b"})["total"] == 1
+assert ds.query({"search": "c\\d"})["total"] == 1
+# Malformed view fields are user errors (400), not crashes
+for bad in ({"limit": "abc"}, {"offset": [1]}, {"filters": ["x"]}, {"filters": "x"}, {"sort": [5]},
+            {"columns": [["a"]]}, {"where": [None]}, {"group_by": [{}]}, {"aggregates": [[1]]}):
+	try:
+		ds.query(bad)
+		assert False, bad
+	except DataError:
+		pass
+try:
+	ds.stats(["s"], {})
+	assert False
+except DataError:
+	pass
+# Loading a new file never makes a running query fail
+import threading
+ds, r = load([{"a": i} for i in range(200)])
+errors, stop = [], threading.Event()
+def reader():
+	while not stop.is_set():
+		try:
+			ds.query({})
+		except Exception as e:
+			errors.append(repr(e))
+th = threading.Thread(target=reader)
+th.start()
+for i in range(40):
+	ds.open_bytes(json.dumps([{"a": j} for j in range(200)]).encode(), 'f.json')
+stop.set()
+th.join()
+assert not errors, errors[:3]
 
 print("ok")
