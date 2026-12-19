@@ -37,7 +37,7 @@ class Dataset:
 		if json_type == 'dict':
 			self._pending = (data, stem)
 			# API responses wrap the list beside counts and links ({"meta": ..., "data": [...]}): start on the first key holding a table
-			tables = [k for k, v in data.items() if get_table_data(v, 'list')[0]]
+			tables = [k for k, v in data.items() if isinstance(v, list) and v and isinstance(v[0], (dict, list))]
 			return {"keys": list(data.keys()), "suggested": tables[0] if tables else None}
 		if json_type != 'list':
 			raise DataError(INVALID)
