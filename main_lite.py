@@ -3,6 +3,7 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import csv
+import io
 from openpyxl import Workbook
 
 def determine_json_structure(data):
@@ -15,63 +16,60 @@ def determine_json_structure(data):
 
 def load_json(file_path):
 	try:
-		with open(file_path, 'r') as f:
+		# utf-8-sig also reads UTF-8 files saved with a BOM (e.g. by Notepad)
+		with open(file_path, 'r', encoding='utf-8-sig') as f:
 			data = json.load(f)
-	except json.JSONDecodeError:
+	except (json.JSONDecodeError, UnicodeDecodeError):
 		data = None
 	return data
 
+def dict_table(items):
+	# Headers from every item in first-seen order; rows looked up by name so key order and missing keys can't shift columns.
+	headers = list(dict.fromkeys(k for item in items for k in item))
+	return headers, [[item.get(h) for h in headers] for item in items]
+
 def get_table_data(data, json_type, data_key=None):
-	if json_type == 'list':
-		if len(data) > 1 and isinstance(data[0], list):
-			headers = data[0]
-			rows = data[1:]
-		elif len(data) > 0 and isinstance(data[0], dict):
-			headers = list(data[0].keys())
-			rows = [list(item.values()) for item in data]
-		else:
-			headers = []
-			rows = []
-	elif json_type == 'dict' and data_key:
-		subdata = data.get(data_key, [])
-		if isinstance(subdata, list) and len(subdata) > 0 and isinstance(subdata[0], dict):
-			headers = list(subdata[0].keys())
-			rows = [list(item.values()) for item in subdata]
-		else:
-			headers = []
-			rows = []
-	else:
-		headers = []
-		rows = []
-	return headers, rows
+	# A dict root just points at the list to convert; the same list rules apply either way.
+	if json_type == 'dict':
+		data = data.get(data_key)
+	if isinstance(data, list) and data:
+		if isinstance(data[0], list):
+			return data[0], data[1:]
+		if isinstance(data[0], dict):
+			return dict_table(data)
+	return [], []
 
 def save_to_excel(file_name, headers, rows):
 	wb = Workbook()
 	ws = wb.active
 	ws.append(headers)
 	for row in rows:
-		ws.append(row)
+		# openpyxl rejects dict/list cells, so store nested values as JSON text
+		ws.append([json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for v in row])
 	wb.save(f'{file_name}.xlsx')
+
+def write_csv(f, headers, rows):
+	writer = csv.writer(f)
+	writer.writerow(headers)
+	writer.writerows(rows)
 
 def save_to_csv(file_name, headers, rows):
 	with open(f'{file_name}.csv', 'w', newline='', encoding='utf-8') as f:
-		writer = csv.writer(f)
-		writer.writerow(headers)
-		writer.writerows(rows)
+		write_csv(f, headers, rows)
 
 def copy_to_clipboard(root, headers, rows):
-	output = ''
-	if headers:
-		output += ','.join(map(str, headers)) + '\n'
-	for row in rows:
-		output += ','.join(map(str, row)) + '\n'
+	# Same writer as the file export, so commas, quotes and line breaks in values are quoted properly
+	output = io.StringIO()
+	write_csv(output, headers, rows)
 	root.clipboard_clear()
-	root.clipboard_append(output)
+	root.clipboard_append(output.getvalue())
 	messagebox.showinfo("Copied", "Data copied to clipboard as CSV.")
 
 def run_gui():
 	root = tk.Tk()
 	root.title("JSON to Excel Converter (No pandas)")
+	# The exe has no console, so show any error from a button as a dialog instead of losing it
+	root.report_callback_exception = lambda exc, val, tb: messagebox.showerror("Error", f"{exc.__name__}: {val}")
 
 	min_height = 170
 	max_height = 240
@@ -107,8 +105,7 @@ def run_gui():
 			file_entry.delete(0, tk.END)
 			file_entry.insert(0, file_path)
 			data = load_json(file_path)
-			json_type = determine_json_structure(data) if data else 'unknown'
-			if json_type == 'dict' and isinstance(data, dict):
+			if determine_json_structure(data) == 'dict':
 				show_data_key_widgets(True, list(data.keys()))
 				key_var.set(list(data.keys())[0] if data.keys() else '')
 			else:
@@ -123,7 +120,8 @@ def run_gui():
 			messagebox.showerror("Error", "Please select a valid JSON file.")
 			return None, None, None
 		data = load_json(file_path)
-		json_type = determine_json_structure(data) if data else 'unknown'
+		# No "if data" guard here: an empty [] or {} is valid JSON and should get the "no table" message, not "invalid"
+		json_type = determine_json_structure(data)
 		if json_type == 'dict':
 			data_key = key_var.get()
 			if not data_key:
@@ -135,12 +133,15 @@ def run_gui():
 		else:
 			messagebox.showerror("Error", "Unsupported or invalid JSON structure.")
 			return None, None, None
+		if not headers:
+			messagebox.showerror("Error", "No table found. Expected a list of objects, or a list of rows with a header row first.")
+			return None, None, None
 		file_name = os.path.splitext(os.path.basename(file_path))[0]
 		return file_name, headers, rows
 
 	def on_convert(to_csv=False):
 		file_name, headers, rows = get_selected_table()
-		if file_name and headers:
+		if file_name:
 			if to_csv:
 				save_to_csv(file_name, headers, rows)
 				messagebox.showinfo("Success", f"CSV file '{file_name}.csv' created successfully.")
@@ -149,8 +150,8 @@ def run_gui():
 				messagebox.showinfo("Success", f"Excel file '{file_name}.xlsx' created successfully.")
 
 	def on_copy():
-		_, headers, rows = get_selected_table()
-		if headers:
+		file_name, headers, rows = get_selected_table()
+		if file_name:
 			copy_to_clipboard(root, headers, rows)
 
 	btn_frame = tk.Frame(root)
