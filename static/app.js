@@ -1,0 +1,373 @@
+"use strict";
+// One view object drives every query and export; the server builds the SQL from it.
+const view = { columns: [], sort: [], filters: [], search: "", group_by: [], aggregates: [] };
+let allColumns = [];   // [{name, type}] in panel order
+let fileTotal = 0;     // rows in the file, for "filtered from"
+let lastTotal = 0;
+let savedView = null;  // the grouped view to return to after a drilldown
+let table = null;
+
+const $ = (id) => document.getElementById(id);
+const NUMERIC = ["TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT",
+	"UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "DECIMAL"];
+const isNumeric = (name) => {
+	const c = allColumns.find((c) => c.name === name);
+	return !!c && NUMERIC.includes(c.type.split("(")[0]);
+};
+const FNS = { count: "count", count_distinct: "count distinct", sum: "sum", avg: "average", min: "min", max: "max" };
+
+async function api(path, body, raw) {
+	const res = await fetch(path, {
+		method: "POST",
+		body: raw ? body : JSON.stringify(body),
+		headers: raw ? { "X-Filename": encodeURIComponent(raw) } : { "Content-Type": "application/json" },
+	});
+	if (!res.ok) {
+		let msg = `${res.status} ${res.statusText}`;
+		try { msg = (await res.json()).error || msg; } catch (e) { /* not JSON */ }
+		throw new Error(msg);
+	}
+	return res;
+}
+
+let toastTimer;
+function toast(msg, info) {
+	const t = $("toast");
+	t.textContent = msg;
+	t.className = info ? "info" : "";
+	t.hidden = false;
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => { t.hidden = true; }, info ? 3000 : 6000);
+}
+
+// ---------- open a file ----------
+async function openFile(file) {
+	if (!file) return;
+	setStatus(`Loading ${(file.size / 1048576).toFixed(1)} MB…`);
+	try {
+		const r = await (await api("/api/file", file, file.name)).json();
+		$("file-name").textContent = file.name;
+		if (r.keys) {
+			const sel = $("key");
+			sel.replaceChildren(...r.keys.map((k) => new Option(k, k)));
+			$("key-wrap").hidden = false;
+			if (!r.keys.length) throw new Error("No table found. Expected a list of objects, or a list of rows with a header row first.");
+			await chooseKey(r.keys[0]);
+		} else {
+			$("key-wrap").hidden = true;
+			loaded(r);
+		}
+	} catch (e) {
+		toast(e.message);
+		setStatus(table ? statusText() : "");
+	}
+}
+
+async function chooseKey(key) {
+	try {
+		loaded(await (await api("/api/table", { key })).json());
+	} catch (e) {
+		toast(e.message);
+		setStatus(table ? statusText() : "");
+	}
+}
+
+function loaded(r) {
+	allColumns = r.columns;
+	fileTotal = r.total;
+	Object.assign(view, { columns: r.columns.map((c) => c.name), sort: [], filters: [], search: "", group_by: [], aggregates: [] });
+	savedView = null;
+	$("search").value = "";
+	$("drop").hidden = true;
+	$("columns-panel").hidden = false;
+	$("controls").hidden = false;
+	for (const id of ["export-csv", "export-xlsx", "copy"]) $(id).disabled = false;
+	renderPanel();
+	renderGroupControls();
+	buildTable();
+}
+
+// ---------- the table ----------
+const titleText = (cell) => { const s = document.createElement("span"); s.textContent = cell.getValue(); return s; };
+
+function columnDefs() {
+	const grouped = view.group_by.length > 0;
+	const names = grouped
+		? [...view.group_by, "count", ...view.aggregates.map((a) => `${a.fn}_${a.col}`)]
+		: view.columns;
+	return names.map((name) => ({
+		title: name,
+		field: name,
+		titleFormatter: titleText,
+		headerFilter: grouped ? false : "input",
+		headerFilterPlaceholder: "filter…",
+		headerMenu: grouped ? undefined : headerMenu,
+		hozAlign: (grouped && !view.group_by.includes(name)) || isNumeric(name) ? "right" : "left",
+	}));
+}
+
+const headerMenu = [
+	{ label: "Sort ascending", action: (e, col) => table.setSort(col.getField(), "asc") },
+	{ label: "Sort descending", action: (e, col) => table.setSort(col.getField(), "desc") },
+	{ label: "Hide column", action: (e, col) => { view.columns = view.columns.filter((n) => n !== col.getField()); renderPanel(); buildTable(); } },
+	{ label: "Group by this column", action: (e, col) => addGroup(col.getField()) },
+	{ label: "Show stats", action: (e, col) => showStats(col.getField()) },
+];
+
+function buildTable() {
+	if (table) { table.destroy(); table = null; }
+	const empty = !view.group_by.length && !view.columns.length;
+	$("no-cols").hidden = !empty;
+	$("table").hidden = empty;
+	$("table").classList.toggle("grouped", view.group_by.length > 0);
+	$("back").hidden = !savedView;
+	if (empty) { setStatus(statusText()); return; }
+	const defs = columnDefs();
+	const fields = new Set(defs.map((d) => d.field));
+	// Drop sorts on columns the new layout doesn't have
+	view.sort = view.sort.filter((s) => fields.has(s.col));
+	table = new Tabulator("#table", {
+		height: "100%",
+		layout: "fitDataStretch",
+		nestedFieldSeparator: false,  // column names like "a.b" are plain names, not paths
+		movableColumns: !view.group_by.length,
+		columns: defs,
+		placeholder: "No rows match",
+		pagination: true,
+		paginationMode: "remote",
+		paginationSize: 100,
+		paginationCounter: "rows",
+		sortMode: "remote",
+		filterMode: "remote",
+		headerFilterLiveFilterDelay: 300,
+		initialSort: view.sort.map((s) => ({ column: s.col, dir: s.dir })),
+		initialHeaderFilter: view.group_by.length ? [] : view.filters.map((f) => ({ field: f.col, value: f.expr })),
+		ajaxURL: "/api/query",
+		ajaxRequestFunc: query,
+	});
+	table.on("columnMoved", () => {
+		view.columns = table.getColumns().map((c) => c.getField());
+		reorderPanel();
+	});
+	table.on("rowClick", (e, row) => { if (view.group_by.length) drill(row.getData()); });
+}
+
+async function query(url, config, params) {
+	// Tabulator owns sort and header filters; copy them into the view so export and stats see them
+	view.sort = (params.sort || []).map((s) => ({ col: s.field, dir: s.dir }));
+	if (!view.group_by.length) view.filters = (params.filter || []).map((f) => ({ col: f.field, expr: String(f.value ?? "") }));
+	const size = params.size || 100;
+	try {
+		const r = await (await api("/api/query", { ...view, offset: ((params.page || 1) - 1) * size, limit: size })).json();
+		lastTotal = r.total;
+		setStatus(statusText());
+		const data = r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
+		return { last_page: Math.max(1, Math.ceil(r.total / size)), last_row: r.total, data };
+	} catch (e) {
+		toast(e.message);
+		return { last_page: 1, last_row: 0, data: [] };
+	}
+}
+
+function setStatus(text) { $("status").textContent = text; }
+function statusText() {
+	const narrowed = view.filters.some((f) => f.expr.trim()) || view.search.trim();
+	const n = lastTotal.toLocaleString();
+	const parts = view.group_by.length
+		? [`${n} groups${narrowed ? ` (from ${fileTotal.toLocaleString()} rows, filtered)` : ""}`, `grouped by ${view.group_by.join(", ")}`]
+		: [`${n} rows${narrowed ? ` (filtered from ${fileTotal.toLocaleString()})` : ""}`, `${view.columns.length} of ${allColumns.length} columns`];
+	return parts.join(" · ");
+}
+
+// ---------- column panel ----------
+function renderPanel() {
+	const shown = new Set(view.columns);
+	// Visible columns first in table order, then hidden ones in file order
+	const order = [...view.columns, ...allColumns.map((c) => c.name).filter((n) => !shown.has(n))];
+	$("col-list").replaceChildren(...order.map((name) => {
+		const li = document.createElement("li");
+		li.draggable = true;
+		li.dataset.name = name;
+		const label = document.createElement("label");
+		const box = document.createElement("input");
+		box.type = "checkbox";
+		box.checked = shown.has(name);
+		box.addEventListener("change", () => { panelToView(); buildTable(); });
+		label.append(box, " " + name);
+		li.append(label);
+		li.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-col", name); });
+		li.addEventListener("dragover", (e) => { e.preventDefault(); li.classList.add("over"); });
+		li.addEventListener("dragleave", () => li.classList.remove("over"));
+		li.addEventListener("drop", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			li.classList.remove("over");
+			const moved = [...$("col-list").children].find((x) => x.dataset.name === e.dataTransfer.getData("text/x-col"));
+			if (moved && moved !== li) { li.before(moved); panelToView(); buildTable(); }
+		});
+		return li;
+	}));
+	filterPanel();
+}
+
+function panelToView() {
+	view.columns = [...$("col-list").children].filter((li) => li.querySelector("input").checked).map((li) => li.dataset.name);
+}
+function reorderPanel() { renderPanel(); }
+function filterPanel() {
+	const q = $("col-search").value.toLowerCase();
+	for (const li of $("col-list").children) li.hidden = !li.dataset.name.toLowerCase().includes(q);
+}
+$("col-search").addEventListener("input", filterPanel);
+$("col-all").addEventListener("click", () => { view.columns = [...$("col-list").children].map((li) => li.dataset.name); renderPanel(); buildTable(); });
+$("col-none").addEventListener("click", () => { view.columns = []; renderPanel(); buildTable(); });
+
+// ---------- search ----------
+let searchTimer;
+$("search").addEventListener("input", () => {
+	clearTimeout(searchTimer);
+	searchTimer = setTimeout(() => { view.search = $("search").value; if (table) table.setData(); }, 300);
+});
+
+// ---------- group by ----------
+function chip(text, onRemove) {
+	const s = document.createElement("span");
+	s.className = "chip";
+	const x = document.createElement("button");
+	x.textContent = "×";
+	x.setAttribute("aria-label", `Remove ${text}`);
+	x.addEventListener("click", onRemove);
+	s.append(text, x);
+	return s;
+}
+
+function renderGroupControls() {
+	const names = allColumns.map((c) => c.name);
+	$("group-chips").replaceChildren(...view.group_by.map((g) => chip(g, () => {
+		view.group_by = view.group_by.filter((x) => x !== g);
+		if (!view.group_by.length) view.aggregates = [];
+		savedView = null;
+		renderGroupControls();
+		buildTable();
+	})));
+	$("group-add").replaceChildren(new Option("+ add", ""), ...names.filter((n) => !view.group_by.includes(n)).map((n) => new Option(n, n)));
+	$("agg-row").hidden = !view.group_by.length;
+	$("agg-chips").replaceChildren(...view.aggregates.map((a) => chip(`${FNS[a.fn]}(${a.col})`, () => {
+		view.aggregates = view.aggregates.filter((x) => x !== a);
+		renderGroupControls();
+		buildTable();
+	})));
+	$("agg-col").replaceChildren(new Option("+ column", ""), ...names.map((n) => new Option(n, n)));
+	renderFns();
+}
+
+function renderFns() {
+	const col = $("agg-col").value;
+	// sum and average only make sense on numbers
+	const fns = Object.keys(FNS).filter((f) => !["sum", "avg"].includes(f) || isNumeric(col));
+	$("agg-fn").replaceChildren(...fns.map((f) => new Option(FNS[f], f)));
+}
+$("agg-col").addEventListener("change", renderFns);
+$("agg-add").addEventListener("click", () => {
+	const col = $("agg-col").value, fn = $("agg-fn").value;
+	if (!col || view.aggregates.some((a) => a.col === col && a.fn === fn)) return;
+	view.aggregates.push({ col, fn });
+	renderGroupControls();
+	buildTable();
+});
+
+function addGroup(name) {
+	if (!name || view.group_by.includes(name)) return;
+	view.group_by.push(name);
+	savedView = null;
+	renderGroupControls();
+	buildTable();
+}
+$("group-add").addEventListener("change", (e) => addGroup(e.target.value));
+
+function drill(row) {
+	savedView = structuredClone(view);
+	const filters = view.filters.filter((f) => !view.group_by.includes(f.col));
+	for (const g of view.group_by) {
+		filters.push({ col: g, expr: row[g] === null || row[g] === "" ? "empty" : `=${row[g]}` });
+	}
+	Object.assign(view, { filters, group_by: [], aggregates: [], sort: [] });
+	renderGroupControls();
+	buildTable();
+}
+
+$("back").addEventListener("click", () => {
+	Object.assign(view, savedView);
+	savedView = null;
+	renderPanel();
+	renderGroupControls();
+	buildTable();
+});
+
+// ---------- stats ----------
+async function showStats(col) {
+	try {
+		const s = await (await api("/api/stats", { col, view })).json();
+		$("stats-title").textContent = `${col} (${s.type})`;
+		const rows = [["Distinct", s.distinct], ["Empty", s.empty], ["Min", s.min], ["Max", s.max], ["Top values", ""],
+			...s.top.map(([v, n]) => [v === null ? "(empty)" : String(v), n])];
+		$("stats-body").replaceChildren(...rows.map(([k, v]) => {
+			const tr = document.createElement("tr");
+			for (const x of [k, v === null ? "" : typeof v === "number" ? v.toLocaleString() : v]) {
+				const td = document.createElement("td");
+				td.textContent = x;
+				tr.append(td);
+			}
+			return tr;
+		}));
+		$("stats").showModal();
+	} catch (e) {
+		toast(e.message);
+	}
+}
+
+// ---------- export ----------
+async function exportView(format) {
+	const res = await api("/api/export", { view, format });
+	const cd = res.headers.get("Content-Disposition") || "";
+	const m = cd.match(/filename\*=UTF-8''([^;]+)/);
+	return { blob: await res.blob(), name: m ? decodeURIComponent(m[1]) : `data.${format}` };
+}
+
+for (const fmt of ["csv", "xlsx"]) {
+	$(`export-${fmt}`).addEventListener("click", async () => {
+		try {
+			const { blob, name } = await exportView(fmt);
+			const a = document.createElement("a");
+			a.href = URL.createObjectURL(blob);
+			a.download = name;
+			a.click();
+			setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+		} catch (e) {
+			toast(e.message);
+		}
+	});
+}
+
+$("copy").addEventListener("click", async () => {
+	if (lastTotal > 100000 && !confirm(`Copy ${lastTotal.toLocaleString()} rows to the clipboard?`)) return;
+	try {
+		const { blob } = await exportView("csv");
+		await navigator.clipboard.writeText(await blob.text());
+		toast(`Copied ${lastTotal.toLocaleString()} ${view.group_by.length ? "groups" : "rows"}`, true);
+	} catch (e) {
+		toast(e.message);
+	}
+});
+
+// ---------- file picking and drag-and-drop ----------
+$("file").addEventListener("change", (e) => { openFile(e.target.files[0]); e.target.value = ""; });
+$("key").addEventListener("change", (e) => chooseKey(e.target.value));
+document.addEventListener("dragover", (e) => {
+	if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); document.body.classList.add("dragging"); }
+});
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+document.addEventListener("drop", (e) => {
+	document.body.classList.remove("dragging");
+	if (e.dataTransfer.files.length) { e.preventDefault(); openFile(e.dataTransfer.files[0]); }
+});
