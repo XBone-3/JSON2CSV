@@ -22,12 +22,12 @@ for enc in ('utf-8', 'utf-8-sig'):
 # Nested values must save to Excel as JSON text instead of raising.
 from openpyxl import load_workbook
 from main_lite import save_to_excel
-base = os.path.join(tempfile.gettempdir(), 'json2csv_test')
-save_to_excel(base, ["x"], [[{"k": [1, 2]}]])
+xlsx = os.path.join(tempfile.gettempdir(), 'json2csv_test.xlsx')
+save_to_excel(xlsx, ["x"], [[{"k": [1, 2]}]])
 try:
-	assert load_workbook(base + '.xlsx').active['A2'].value == '{"k": [1, 2]}'
+	assert load_workbook(xlsx).active['A2'].value == '{"k": [1, 2]}'
 finally:
-	os.remove(base + '.xlsx')
+	os.remove(xlsx)
 
 # A list of rows works the same at the root and under a key; header-only is still a table.
 rows = [["h1", "h2"], [1, 2]]

@@ -36,7 +36,7 @@ python main_lite.py
 2. If the file is an object, choose the data key.
 3. Click **Convert to Excel**, **Convert to CSV** or **Copy to Clipboard**.
 
-The output file takes the input file's name (`data.json` → `data.csv` / `data.xlsx`) and is saved in the folder the app was started from. An existing file with that name is overwritten.
+A save dialog opens in the input file's folder with the name filled in (`data.json` → `data.csv` / `data.xlsx`). You can change the folder or name, and you are asked before an existing file is replaced.
 
 ### Testing
 
