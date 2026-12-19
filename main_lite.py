@@ -1,7 +1,7 @@
 import json
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 import csv
 import io
 from openpyxl import Workbook
@@ -70,10 +70,7 @@ def run_gui():
 	root.title("JSON to Excel Converter (No pandas)")
 	# The exe has no console, so show any error from a button as a dialog instead of losing it
 	root.report_callback_exception = lambda exc, val, tb: messagebox.showerror("Error", f"{exc.__name__}: {val}")
-
-	min_height = 170
-	max_height = 240
-	root.geometry(f"400x{min_height}")
+	root.minsize(400, 170)
 
 	tk.Label(root, text="Select JSON file:").pack(pady=(10, 2))
 	file_entry = tk.Entry(root, width=40)
@@ -83,21 +80,18 @@ def run_gui():
 
 	key_label = tk.Label(root, text="Select data key:")
 	key_var = tk.StringVar()
-	key_radio_frame = tk.Frame(root)
+	# A dropdown stays one line tall for any number of keys; its list scrolls when long
+	key_combo = ttk.Combobox(root, textvariable=key_var, state='readonly', width=37)
 
 	def show_data_key_widgets(show, keys=None):
 		key_label.pack_forget()
-		key_radio_frame.pack_forget()
+		key_combo.pack_forget()
 		if show and keys:
 			key_label.pack(pady=(0, 2))
-			for widget in key_radio_frame.winfo_children():
-				widget.destroy()
-			for k in keys:
-				tk.Radiobutton(key_radio_frame, text=k, variable=key_var, value=k).pack(anchor='w')
-			key_radio_frame.pack(padx=10, pady=(0, 10))
-			root.geometry(f"400x{max_height}")
-		else:
-			root.geometry(f"400x{min_height}")
+			key_combo['values'] = keys
+			key_combo.pack(padx=10, pady=(0, 10))
+		# Drop any size the user dragged to, so the height fits the content again (never below minsize)
+		root.geometry('')
 
 	def on_browse():
 		file_path = filedialog.askopenfilename(filetypes=[("JSON files", "*.json")])
