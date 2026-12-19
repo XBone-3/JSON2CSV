@@ -45,8 +45,12 @@
 					<span>Ctrl+click headers to sort by several columns.</span>
 				</span>
 			</span>
+			<button id="clear" class="quiet" hidden>Clear filters</button>
 		</div>
 		<div class="lens" id="lens">
+			<div class="group-row" id="where-row" hidden>
+				<span class="lens-label">Only</span><span id="where-chips"></span>
+			</div>
 			<div class="group-row">
 				<span class="lens-label">Group by</span><span id="group-chips"></span>
 				<select id="group-add" aria-label="Add a group column"><option value="">Add column</option></select>
@@ -57,7 +61,6 @@
 				<select id="agg-fn" aria-label="How to total it"></select>
 				<button id="agg-add" class="quiet">Add total</button>
 			</div>
-			<button id="back" hidden>← Back to groups</button>
 		</div>
 	</div>
 	<div id="drop" class="drop">

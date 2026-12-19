@@ -1,9 +1,9 @@
 # JSON2CSV
 Converts a JSON file to CSV or Excel, or copies it to the clipboard as CSV.
 
-Two versions:
-- **Web explorer** (`app.py`): opens in your browser so you can view, filter, sort and group the data before exporting.
-- **Simple converter** (`main_lite.py`): a small window that converts the whole file in one click.
+One app (`main_lite.py`, built as `JSON2CSV.exe`):
+- **Converter window** (opens by default): converts the whole file in one click.
+- **Web explorer** (**Open Web Explorer** button): opens in your browser so you can view, filter, sort and group the data before exporting.
 
 ## Supported JSON
 
@@ -41,22 +41,22 @@ python main_lite.py
 2. If the file is an object, choose the data key.
 3. Click **Convert to Excel**, **Convert to CSV** or **Copy to Clipboard**.
 
+The window uses the same colours as the web explorer and follows the Windows light/dark setting.
+
 A save dialog opens in the input file's folder with the name filled in (`data.json` → `data.csv` / `data.xlsx`). You can change the folder or name, and you are asked before an existing file is replaced.
 
 ### Web explorer
 
-```bash
-python app.py
-```
+In the main window, click **Open Web Explorer**.
 
-This starts a local server on your machine only (127.0.0.1) and opens the browser. Close the console window to stop it.
+This starts a local server on your machine only (127.0.0.1), opens the browser, and shows a **server log** window with the address and each request. Failed requests show in red. Closing the log window only hides it: click **Server log** in the main window to bring it back. The server stops when the main window is closed.
 
 1. Drop a `.json` file on the page, or click **Open file…**. If the file is an object, pick the data key.
 2. Shape the data:
    - **Columns** panel: tick columns to show or hide them, drag them to reorder, search by name, All / None.
    - **Sort**: click a header. Ctrl+click adds more sort columns.
-   - **Filter**: type in the box under a header (syntax below). **Search all** looks in every visible column.
-   - **Group by**: pick one or more columns and add aggregates (count, count distinct, sum, average, min, max). Click a group to see its rows; **← Back to groups** returns.
+   - **Filter**: type in the box under a header (syntax below). **Search all** looks in every visible column. **Clear filters** empties the filter boxes, the search and any group limits at once.
+   - **Group by**: pick one or more columns and add aggregates (count, count distinct, sum, average, min, max). The other shown columns stay, each listing that group's distinct values (for example `Ann, Cy`); hover a cell to see a long list. Click a group to show its rows in a second tab (the same tab is reused for every group you click), where you can filter, sort and export them. The tab's limits show as chips next to **Only**: click × on one to widen the page. That tab follows the main page's file: if you open another file, open the group again.
    - **Header menu** (⋮): sort, hide, group by this column, show stats (distinct, empty, min/max, top 10 values).
 3. **CSV**, **Excel** or **Copy** exports exactly what is on screen: visible columns, filters, sort and grouping (all pages, not just the current one). Excel is limited to 1,048,575 rows; use CSV for more.
 
@@ -84,6 +84,5 @@ Each prints `ok` when all checks pass.
 ### Building the Windows exe
 
 ```bash
-pyinstaller app.spec        # web explorer -> dist/JSON2CSV-Explorer.exe
-pyinstaller main_lite.spec  # simple converter -> dist/main_lite.exe
+pyinstaller JSON2CSV.spec   # -> dist/JSON2CSV.exe (no console window)
 ```

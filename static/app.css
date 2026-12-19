@@ -146,7 +146,7 @@ main { grid-area: main; display: flex; flex-direction: column; gap: 12px; min-wi
 body.is-grouped .lens, body.is-drilled .lens { border-left-color: var(--lens); }
 .lens-label { color: var(--muted); font: 600 13.5px var(--label); }
 .group-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-#group-chips, #agg-chips { display: contents; }
+#group-chips, #agg-chips, #where-chips { display: contents; }
 .chip {
 	display: inline-flex; align-items: center; gap: 2px;
 	height: 28px; padding: 0 2px 0 10px;
@@ -155,7 +155,9 @@ body.is-grouped .lens, body.is-drilled .lens { border-left-color: var(--lens); }
 }
 .chip button { height: 22px; width: 22px; padding: 0; justify-content: center; background: none; border: 0; border-radius: 50%; color: inherit; }
 .chip button:hover:not(:disabled) { background: color-mix(in srgb, var(--lens) 25%, transparent); }
-#back { border-color: var(--lens); background: var(--lens-soft); color: var(--lens-ink); font-weight: 600; }
+/* A group page shows the main page's file: no opening another one here, and no drop zone flash before it loads */
+body.group-page #toolbar label.button, body.group-page #key-wrap, body.group-page .drop { display: none; }
+body.group-page #file-name { color: var(--lens-ink); font-weight: 600; max-width: 60ch; }
 
 /* ---------- empty state ---------- */
 .drop {
@@ -229,13 +231,14 @@ body.dragging #table { outline: 2px dashed var(--focus); outline-offset: 4px; }
 /* ---------- status, toast, stats ---------- */
 #status {
 	grid-area: foot;
-	display: flex; flex-wrap: wrap; gap: 4px 20px;
-	min-height: 34px; padding: 7px 16px;
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px;
+	min-height: 34px; padding: 5px 16px;
 	background: var(--surface); border-top: 1px solid var(--line);
 	color: var(--muted); font: 13.5px var(--label); font-variant-numeric: tabular-nums;
 }
 #status .count { color: var(--ink); font-weight: 600; }
-#status .lens-note { color: var(--lens-ink); background: var(--lens-soft); padding: 0 8px; border-radius: 4px; }
+/* Bahnschrift sits high in its line box; a fixed-height flex pill centres the text on its own box instead */
+#status .lens-note { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; line-height: 1; color: var(--lens-ink); background: var(--lens-soft); border-radius: 4px; }
 
 #toast {
 	position: fixed; right: 16px; bottom: 52px; z-index: 50;
